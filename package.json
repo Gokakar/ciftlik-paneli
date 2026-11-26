@@ -1,0 +1,18 @@
+{
+  "name": "buyukbas-ciftlik-panel",
+  "version": "1.0.0",
+  "description": "Büyükbaş hayvan çiftliği yönetim paneli — inek profilleri, günlük veri takibi ve yapay zeka destekli süt verimi düşüş analizi",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node src/seed.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.68.0",
+    "better-sqlite3": "^11.8.1",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}

@@ -1,0 +1,37 @@
+// Uygulama giriş noktası — Express sunucusu.
+require('dotenv').config();
+const path = require('path');
+const express = require('express');
+
+const cowsRouter = require('./routes/cows');
+const dailyRouter = require('./routes/dailyRecords');
+const { LOOKBACK_DAYS, DROP_THRESHOLD } = require('./services/milkAnalysis');
+
+const app = express();
+app.use(express.json());
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Panel yapılandırmasını (eşik değerleri, AI durumu) istemciye bildir
+app.get('/api/config', (req, res) => {
+  res.json({
+    lookbackDays: LOOKBACK_DAYS,
+    dropThresholdPercent: Math.round(DROP_THRESHOLD * 100),
+    aiEnabled: !!process.env.ANTHROPIC_API_KEY,
+    model: process.env.ANTHROPIC_MODEL || 'claude-opus-4-8',
+  });
+});
+
+app.use('/api/cows', cowsRouter);
+app.use('/api/daily', dailyRouter);
+app.use('/api/feed', require('./routes/feed'));
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`🐄 Çiftlik paneli çalışıyor:  http://localhost:${PORT}`);
+  console.log(
+    `   Uyarı eşiği: %${Math.round(DROP_THRESHOLD * 100)} düşüş, ${LOOKBACK_DAYS} günlük ortalamaya göre`
+  );
+  console.log(
+    `   Yapay zeka: ${process.env.ANTHROPIC_API_KEY ? 'aktif (' + (process.env.ANTHROPIC_MODEL || 'claude-opus-4-8') + ')' : 'devre dışı — ANTHROPIC_API_KEY yok'}`
+  );
+});
