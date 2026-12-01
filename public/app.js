@@ -34,8 +34,6 @@ async function init() {
   CONFIG = await api.get('/api/config');
   document.getElementById('configLine').textContent =
     `Süt %${CONFIG.dropThresholdPercent} veya daha fazla düşerse uyarı verilir. Yapay zeka ${CONFIG.aiEnabled ? 'açık (' + CONFIG.model + ')' : 'kapalı'}.`;
-  document.getElementById('pageDate').textContent =
-    new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
   await Promise.all([loadCows(), loadDashboard()]);
   startNotifications();
   await applyRoute();
@@ -58,6 +56,7 @@ function selectCow(id, { push = true } = {}) {
 
 /** switchTab: liste, hayvanın bulunduğu sekmeye (sürü / ayrılanlar) geçsin mi */
 async function loadCow(id, switchTab = false) {
+  const sameCow = selectedCowId === id && !!document.getElementById('tab-ozet');
   const wasLeft = selectedCowId === id && document.getElementById('detail').classList.contains('left-herd');
   selectedCowId = id;
   const [cow] = await Promise.all([api.get('/api/cows/' + id), loadCows()]);
@@ -70,6 +69,8 @@ async function loadCow(id, switchTab = false) {
   detail.classList.remove('hidden');
   detail.classList.toggle('left-herd', isLeft); // ayrılan hayvanda yeni kayıt düğmeleri gizlenir
 
+  // Aynı hayvan yenilenirken sayfa kaymasın, sonradan dolan bölümler yanıp sönmesin
+  const old = sameCow ? saveDetailState(detail) : null;
   detail.innerHTML = `
     ${animalHeader(cow)}
     ${isLeft ? exitBanner(cow) : statusBanner(cow) + withdrawalBanner(cow)}
@@ -78,9 +79,28 @@ async function loadCow(id, switchTab = false) {
   if (isLeft && activeTab === 'yem') activeTab = 'ozet';
   showTab(activeTab);
 
+  if (old) restoreDetailState(old);
   renderChart(cow);
-  renderFamily('familyBox', cow.id, 'selectCow');
-  if (!isLeft) renderFeedPlan(cow);
+  await Promise.all([renderFamily('familyBox', cow.id, 'selectCow'), isLeft ? null : renderFeedPlan(cow)]);
+  if (selectedCowId === id) detail.style.minHeight = '';
+}
+
+function saveDetailState(detail) {
+  detail.style.minHeight = `${detail.offsetHeight}px`; // içerik değişirken yükseklik azalıp sayfa kaymasın
+  return {
+    boxes: ['familyBox', 'feedBox'].map((boxId) => [boxId, document.getElementById(boxId)?.innerHTML]),
+    tabScroll: detail.querySelector('.tabs').scrollLeft,
+    focus: detail.contains(document.activeElement) ? document.activeElement.id : '',
+  };
+}
+
+function restoreDetailState({ boxes, tabScroll, focus }) {
+  for (const [boxId, html] of boxes) {
+    const box = document.getElementById(boxId);
+    if (box && html) box.innerHTML = html;
+  }
+  document.querySelector('#detail .tabs').scrollLeft = tabScroll;
+  if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
 }
 
 // Ad, etiketler, öne çıkan bilgiler ve hızlı işlemler
@@ -165,7 +185,13 @@ function animalTabs(cow) {
 // ---- Yem planı (inek detayı) ----
 async function renderFeedPlan(cow) {
   const box = document.getElementById('feedBox');
-  const feed = await api.get('/api/feed/cow/' + cow.id);
+  let feed;
+  try {
+    feed = await api.get('/api/feed/cow/' + cow.id);
+  } catch (e) {
+    box.innerHTML = `<p class="text-red-700 text-sm">Yüklenemedi: ${esc(e.message)}</p>`;
+    return;
+  }
   const { plan, ration_type: type } = feed;
   const notes = [
     feed.note,
@@ -533,7 +559,10 @@ function openHealth(cowId, isMale = false) {
 // ---- Yardımcılar ----
 const RECORD_ROWS = 30; // ilk açılışta gösterilen günlük kayıt
 
+let expandedRecords = null; // bütün kayıtları açılan hayvan; yenilenince açık kalsın
+
 function showAllRecords(button) {
+  expandedRecords = selectedCowId;
   document.querySelectorAll('#recordsBox tr[hidden]').forEach((row) => { row.hidden = false; });
   button.remove();
 }
@@ -542,8 +571,9 @@ function recordsTable(records, hasMilk) {
   // Erkekte ve buzağıda yalnızca sensör verisi olan günler ve yatma/yemlik sütunları gösterilir
   if (!hasMilk) records = records.filter((r) => r.lying_hours != null || r.feeding_hours != null);
   if (!records.length) return '<p class="empty">Kayıt yok.</p>';
+  const limit = expandedRecords === selectedCowId ? Infinity : RECORD_ROWS;
   const rows = [...records].reverse().map((r, i) => `
-    <tr class="border-t" ${i >= RECORD_ROWS ? 'hidden' : ''}>
+    <tr class="border-t" ${i >= limit ? 'hidden' : ''}>
       <td class="py-1.5 pr-3">${trDate(r.record_date)}</td>
       ${!hasMilk ? '' : `<td class="py-1.5 pr-3 font-medium">${r.milk_liters ?? '—'} L</td>`}
       <td class="py-1.5 pr-3">${r.lying_hours ?? '—'}</td>
@@ -552,7 +582,7 @@ function recordsTable(records, hasMilk) {
   return `<div class="overflow-x-auto"><table class="w-full text-sm">
     <thead><tr class="text-left text-slate-500"><th class="pb-1">Tarih</th>${!hasMilk ? '' : '<th>Süt</th>'}<th>Yatma (sa)</th><th>Yemlik (sa)</th></tr></thead>
     <tbody>${rows}</tbody></table></div>
-    ${records.length > RECORD_ROWS ? `<button onclick="showAllRecords(this)" class="btn w-full mt-3">Tüm kayıtları göster (${records.length})</button>` : ''}`;
+    ${records.length > limit ? `<button onclick="showAllRecords(this)" class="btn w-full mt-3">Tüm kayıtları göster (${records.length})</button>` : ''}`;
 }
 
 function healthRow(h) {

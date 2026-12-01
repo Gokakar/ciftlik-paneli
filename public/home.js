@@ -5,6 +5,9 @@
 const HOME = { tasks: [], important: 0, notices: 0 }; // son yüklenen sayılar
 
 function renderHome() {
+  // Panel gece boyunca açık kalırsa (veya simülasyonda) tarih de yenilenir
+  document.getElementById('pageDate').textContent =
+    new Date().toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long' });
   const sick = HERD.filter((c) => c.health_status !== 'saglikli').length;
   const urgent = HOME.tasks.filter((t) => t.days_left <= 0).length;
   const late = HOME.tasks.filter((t) => t.days_left < 0).length;

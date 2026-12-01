@@ -72,7 +72,20 @@
   #plan { max-height:320px; overflow-y:auto; font-size:14px; }
   #plan div { padding:5px 0; border-bottom:1px solid var(--line); }
   #plan .done { color:var(--soft); }
-  iframe { width:100%; height:82vh; border:1px solid var(--line); border-radius:12px; background:#fff; }
+  iframe { display:block; width:100%; border:1px solid var(--line); border-radius:12px; background:#fff; }
+  iframe:fullscreen { border:0; border-radius:0; }
+  #fullscreen { margin-left:auto; }
+
+  /* Panel sekmesi: panel ekranın kalanını doldurur, yalnızca panelin kendi kaydırma çubuğu olur */
+  .panel-mode { height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column; }
+  .panel-mode header { position:static; flex:none; }
+  .panel-mode .events-row, .panel-mode .stats { display:none; }
+  .panel-mode .wrap { max-width:none; width:100%; }
+  .panel-mode .page { flex:1; min-height:0; display:flex; flex-direction:column; padding-block:8px; }
+  .panel-mode .tabs { margin-bottom:8px; }
+  .panel-mode .note { margin:0 0 8px; }
+  .panel-mode #panelView { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .panel-mode iframe { flex:1; min-height:0; }
   dialog { border:0; border-radius:14px; padding:20px; width:min(460px,92vw); max-height:88vh; }
   dialog::backdrop { background:#0f172a80; }
   [hidden] { display:none !important; }
@@ -81,7 +94,13 @@
     #events { height:300px; }
     header { position:static; }
   }
-  @media (max-width:560px) { #farm { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:560px) {
+    #farm { grid-template-columns:minmax(0,1fr); }
+    .tabs { flex-wrap:wrap; }
+    .tabs button { padding-inline:8px; font-size:13px; }
+    .panel-mode .wrap { padding-inline:8px; }
+    .panel-mode #panelNote { display:none; }
+  }
   @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
 </style>
 </head>
@@ -98,7 +117,7 @@
       <button id="reset">↺ Baştan</button>
     </div>
     <progress id="bar" max="730" value="0" aria-label="Simülasyon ilerlemesi"></progress>
-    <div class="row" style="margin-top:8px">
+    <div class="row events-row" style="margin-top:8px">
       <span style="color:var(--soft);font-size:13px">Olay başlat:</span>
       <button data-event="sicak">🔥 Aşırı sıcak</button>
       <button data-event="mastitis">🦠 Mastitis</button>
@@ -108,13 +127,14 @@
   </div>
 </header>
 
-<div class="wrap">
+<div class="wrap page">
   <div id="banner" class="note" role="status" hidden></div>
   <div class="stats" id="stats"></div>
 
   <div class="tabs" role="tablist">
     <button role="tab" id="tabFarm" aria-controls="farmView" aria-selected="true">🏡 Canlı çiftlik</button>
     <button role="tab" id="tabPanel" aria-controls="panelView" aria-selected="false">🖥️ Gerçek panel (sanal veri)</button>
+    <button id="fullscreen" hidden>⛶ Tam ekran</button>
   </div>
 
   <div id="farmView" role="tabpanel" aria-labelledby="tabFarm">
@@ -167,8 +187,8 @@
   </div>
 
   <div id="panelView" role="tabpanel" aria-labelledby="tabPanel" hidden>
-    <p class="legend" style="margin:0 0 8px">Bu, kullandığın panelin kendisidir; burada yalnızca sanal hayvanlar var. Test bozulmasın diye kayıt yapılamaz.</p>
-    <iframe id="panel" title="Sanal veriyle çalışan çiftlik paneli"></iframe>
+    <p class="legend" id="panelNote" style="margin:0 0 8px">Burada yalnızca sanal hayvanlar var ve kayıt yapılamaz. Simülasyon çalışırken en fazla 3 saniyede bir yenilenir; rahat incelemek için duraklat.</p>
+    <iframe id="panel" allow="fullscreen" title="Sanal veriyle çalışan çiftlik paneli"></iframe>
   </div>
 </div>
 
@@ -452,6 +472,9 @@ $('openInPanel').onclick = () => {
 
 // ---- Gerçek panel ----
 function showTab(panel) {
+  document.body.classList.toggle('panel-mode', panel);
+  $('fullscreen').hidden = !panel || !document.fullscreenEnabled;
+  if (panel) scrollTo(0, 0);
   $('farmView').hidden = panel;
   $('panelView').hidden = !panel;
   $('tabFarm').setAttribute('aria-selected', String(!panel));
@@ -462,28 +485,45 @@ function showTab(panel) {
 }
 $('tabFarm').onclick = () => showTab(false);
 $('tabPanel').onclick = () => showTab(true);
+$('fullscreen').onclick = () => $('panel').requestFullscreen().catch((e) => console.error(e)); // Esc ile çıkılır
 $('panel').onload = () => {
   panelReady = $('panel').hasAttribute('src') && typeof $('panel').contentWindow.refreshAll === 'function';
 };
 
-// Panelin kendi yenileme işlevini çağırır; açık bir pencere varsa beklenir
-async function refreshPanel(sim) {
+// Panel çalışan simülasyonda en fazla 3 saniyede bir yenilenir; duraklayınca son durum hemen gösterilir
+const PANEL_REFRESH_MS = 3000;
+let panelTimer = null;
+let panelRefreshedAt = 0;
+
+function refreshPanel() {
   if ($('panelView').hidden) return;
   const frame = $('panel');
   if (!frame.hasAttribute('src')) { frame.src = '/panel'; return; }
-  if (!panelReady || panelBusy) return;
-  const w = frame.contentWindow;
-  w.__simDay = sim.date;
-  if (!w.document.getElementById('modal').classList.contains('hidden')) return;
+  clearTimeout(panelTimer);
+  const wait = view.status === 'calisiyor' ? panelRefreshedAt + PANEL_REFRESH_MS - performance.now() : 0;
+  panelTimer = setTimeout(updatePanel, Math.max(0, wait));
+}
+
+async function updatePanel() {
+  if ($('panelView').hidden || !view || !view.sim) return;
+  const retry = () => { panelTimer = setTimeout(updatePanel, 1000); };
+  // Önceki yenileme sürüyorsa veya panelde pencere açıksa sonra yeniden denenir
+  if (!panelReady || panelBusy) return retry();
+  const w = $('panel').contentWindow;
+  if (!w.document.getElementById('modal').classList.contains('hidden')) return retry();
   panelBusy = true;
+  w.__simDay = view.sim.date;
   try {
+    // Açılışı sanal sunucunun kapalı olduğu ana denk geldiyse panel baştan yüklenir
+    if (!w.document.getElementById('loadError').hidden) throw new Error('Panel yüklenememiş');
     await w.refreshAll();
   } catch {
-    // Sanal sunucu o an kapalı olabilir
     panelReady = false;
     w.location.reload();
+    retry();
   } finally {
     panelBusy = false;
+    panelRefreshedAt = performance.now();
   }
 }
 </script>

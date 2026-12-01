@@ -14,6 +14,7 @@ try {
 function savePanelState(isOpen) {
   try { localStorage.setItem(PANEL_CLOSED_KEY, isOpen ? '0' : '1'); } catch { /* depolama kapalı olabilir */ }
 }
+const boxCache = new Map(); // açık kutunun son içeriği; yenilenirken "Yükleniyor" yanıp sönmesin
 const METRIC_LABELS = { lying_hours: 'Yatma süresi', feeding_hours: 'Yemlikte geçen süre' };
 const HERD_TITLES = { activity: 'davranış değişikliği', milk_drop: 'ani süt düşüşü' };
 
@@ -23,6 +24,7 @@ const countBadge = (n, cls, label) =>
 // Kapalı başlayan kutu. load: açılınca içeriği dolduran fonksiyonun çağrısı (isteğe bağlı)
 // large: Aç/Kapat yazısı ve altta kapatma düğmesi olan ana kutu (metin verilirse düğmede o yazar)
 function collapsible(key, summary, { body = '', load = '', cls = '', large = false } = {}) {
+  if (load && openBoxes.has(key)) body = boxCache.get(key) || '';
   return `
     <details data-key="${key}" ${openBoxes.has(key) ? 'open' : ''} ontoggle="onBoxToggle(this)" data-load="${load}" class="alert-box border ${cls}">
       <summary class="cursor-pointer px-3 text-sm ${large ? 'alert-main py-3' : 'py-2'}">${summary}</summary>
@@ -45,7 +47,10 @@ function onBoxToggle(box) {
   const { key, load } = box.dataset;
   if (!box.isConnected && box.open) return; // bu arada yenilenen eski kutu
   if (key === PANEL_KEY) savePanelState(box.open);
-  if (!box.open) return openBoxes.delete(key);
+  if (!box.open) {
+    boxCache.delete(key);
+    return openBoxes.delete(key);
+  }
   openBoxes.add(key);
   if (load) loadAnimalAlerts(box, Number(load));
 }
@@ -120,6 +125,7 @@ async function loadAnimalAlerts(box, cowId) {
   try {
     const alerts = await api.get('/api/daily/alerts/open/' + cowId);
     body.innerHTML = animalAlertsHtml(cowId, alerts, box.dataset.key);
+    boxCache.set(box.dataset.key, body.innerHTML);
     alerts.forEach((a) => { if (a.ai_status === 'bekliyor') pollReport(a.id); });
   } catch (e) {
     body.innerHTML = `<p class="text-red-600 text-sm">Yüklenemedi: ${esc(e.message)}</p>`;
