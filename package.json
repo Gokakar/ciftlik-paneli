@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "seed": "node src/seed.js"
+    "seed": "node src/seed.js",
+    "simulasyon": "node simulasyon/index.js",
+    "simulasyon:hizli": "node simulasyon/index.js --hizli"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.68.0",

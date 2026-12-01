@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canlı Çiftlik Simülasyonu</title>
+<style>
+  :root { --ink:#1e293b; --soft:#64748b; --line:#e2e8f0; --green:#047857; --red:#b91c1c; --amber:#92400e; --blue:#2a78d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#f1f5f9; color:var(--ink); font:15px/1.45 system-ui,"Segoe UI",sans-serif; }
+  button, select { font:inherit; border:1px solid #cbd5e1; background:#fff; color:var(--ink); border-radius:8px; padding:7px 12px; cursor:pointer; }
+  button:hover:not(:disabled) { background:#f8fafc; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button:focus-visible, select:focus-visible { outline:3px solid #93c5fd; outline-offset:1px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  .primary { background:var(--green); border-color:var(--green); color:#fff; font-weight:600; }
+  .primary:hover:not(:disabled) { background:#065f46; }
+  .wrap { max-width:1360px; margin:0 auto; padding-inline:16px; }
+  header { position:sticky; top:0; z-index:20; background:#fff; border-bottom:1px solid var(--line); padding-block:10px; }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .title { margin-right:auto; }
+  .title b { font-size:18px; }
+  .title span { display:block; color:var(--soft); font-size:13px; }
+  progress { width:100%; height:6px; margin-top:8px; display:block; accent-color:var(--green); }
+  .card { background:#fff; border-radius:12px; padding:16px; min-width:0; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-block:14px; }
+  .stat { background:#fff; border-radius:12px; padding:12px 14px; }
+  .stat span { color:var(--soft); font-size:13px; display:block; }
+  .stat b { font-size:22px; font-variant-numeric:tabular-nums; }
+  .note { border-radius:10px; padding:10px 14px; margin-top:14px; background:#ecfdf5; border:1px solid #a7f3d0; }
+  .note.bad { background:#fef2f2; border-color:#fecaca; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; }
+  .tabs [aria-selected=true] { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .main { display:grid; grid-template-columns:minmax(0,2.3fr) minmax(0,1fr); gap:14px; }
+  .two { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px; }
+
+  /* Çiftlik */
+  #farm { position:relative; overflow:hidden; display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:10px; padding:10px; border-radius:12px; background:#a7cf8d; transition:background .8s; }
+  #farm.sicak { background:#f2c078; }
+  #farm.kar { background:#d5e5f2; }
+  .zone { border:3px solid #8b6b4a; border-radius:10px; background:#ffffff80; padding:5px 9px; transition:min-height .5s; }
+  .zone b { font-size:13px; }
+  .genis { grid-column:1 / -1; }
+  .animal { position:absolute; left:0; top:0; width:80px; height:76px; padding:2px; border:2px solid transparent; border-radius:10px; background:#ffffffd9; text-align:center; line-height:1.15; transition:transform .9s ease, border-color .3s, opacity .5s; }
+  .animal .icon { font-size:25px; display:block; }
+  .animal.kucuk .icon { font-size:18px; padding-block:4px; }
+  .animal .name { font-size:11.5px; font-weight:600; display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .animal .value { font-size:11px; color:#475569; display:block; }
+  .animal .marks { position:absolute; top:-7px; right:-4px; font-size:14px; }
+  .animal.uyari { border-color:#d97706; }
+  .animal.hasta { border-color:#dc2626; }
+  .legend { color:var(--soft); font-size:12.5px; margin:8px 0 0; }
+
+  #events { height:520px; overflow-y:auto; margin:0; padding:0; list-style:none; }
+  #events li { border-top:1px solid var(--line); padding:7px 0; font-size:13.5px; overflow-wrap:anywhere; }
+  #events small { color:var(--soft); }
+  #events .senaryo { font-weight:700; }
+  #events .hata { color:var(--red); font-weight:600; }
+  #events .uyari { color:var(--amber); }
+
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th { text-align:left; color:var(--soft); font-weight:500; }
+  th, td { padding:6px 8px 6px 0; border-bottom:1px solid var(--line); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .scroll { overflow-x:auto; }
+  .chart { position:relative; }
+  .chart svg { width:100%; height:auto; display:block; }
+  .tip { position:absolute; top:0; pointer-events:none; background:#1e293b; color:#fff; border-radius:6px; padding:4px 8px; font-size:12px; white-space:nowrap; }
+  .weak { border-left:4px solid #d97706; padding:4px 12px; margin-bottom:12px; }
+  .weak p { margin:3px 0; font-size:14px; }
+  .empty { color:var(--soft); margin:0; }
+  #plan { max-height:320px; overflow-y:auto; font-size:14px; }
+  #plan div { padding:5px 0; border-bottom:1px solid var(--line); }
+  #plan .done { color:var(--soft); }
+  iframe { width:100%; height:82vh; border:1px solid var(--line); border-radius:12px; background:#fff; }
+  dialog { border:0; border-radius:14px; padding:20px; width:min(460px,92vw); max-height:88vh; }
+  dialog::backdrop { background:#0f172a80; }
+  [hidden] { display:none !important; }
+  @media (max-width:900px) {
+    .main, .two { grid-template-columns:minmax(0,1fr); }
+    #events { height:300px; }
+    header { position:static; }
+  }
+  @media (max-width:560px) { #farm { grid-template-columns:minmax(0,1fr); } }
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="row">
+      <div class="title"><b>🧪 Canlı Çiftlik Simülasyonu</b><span id="when">Hazırlanıyor…</span></div>
+      <button id="play" class="primary" disabled>▶ Başlat</button>
+      <button id="step" disabled>1 gün ilerlet</button>
+      <label>Hız
+        <select id="speed"><option value="yavas">Yavaş (2 yıl ≈ 37 dk)</option><option value="normal">Normal (≈ 12 dk)</option><option value="hizli">En hızlı (≈ 3–5 dk)</option></select>
+      </label>
+      <button id="reset">↺ Baştan</button>
+    </div>
+    <progress id="bar" max="730" value="0" aria-label="Simülasyon ilerlemesi"></progress>
+    <div class="row" style="margin-top:8px">
+      <span style="color:var(--soft);font-size:13px">Olay başlat:</span>
+      <button data-event="sicak">🔥 Aşırı sıcak</button>
+      <button data-event="mastitis">🦠 Mastitis</button>
+      <button data-event="sensor">📡 Sensör arızası</button>
+      <button data-event="elektrik">⚡ Elektrik kesintisi</button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="banner" class="note" role="status" hidden></div>
+  <div class="stats" id="stats"></div>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tabFarm" aria-controls="farmView" aria-selected="true">🏡 Canlı çiftlik</button>
+    <button role="tab" id="tabPanel" aria-controls="panelView" aria-selected="false">🖥️ Gerçek panel (sanal veri)</button>
+  </div>
+
+  <div id="farmView" role="tabpanel" aria-labelledby="tabFarm">
+    <div class="main">
+      <div class="card">
+        <div id="farm">
+          <div class="zone" data-zone="sagmal"><b>🥛 Sağmal</b></div>
+          <div class="zone" data-zone="erkek"><b>🐂 Erkekler</b></div>
+          <div class="zone" data-zone="kuru"><b>🌙 Kuru ve düve</b></div>
+          <div class="zone" data-zone="buzagi"><b>🍼 Buzağılar</b></div>
+          <div class="zone genis" data-zone="revir"><b>🏥 Revir</b></div>
+        </div>
+        <p class="legend">Ayrıntı için hayvana tıkla. 🤒 hasta · ⛔ arınma sürüyor · 📉 süt uyarısı · 🩺 davranış uyarısı · 🤰 gebe (doğuma en fazla 60 gün) · ⭐ simülasyonda doğdu</p>
+      </div>
+      <div class="card"><h2>Canlı akış</h2><ul id="events"></ul></div>
+    </div>
+
+    <div class="two">
+      <div class="card"><h2>Günlük toplam süt (litre)</h2><div class="chart" id="milkChart"></div></div>
+      <div class="card"><h2>Günlük verilen yem (kg, yaş)</h2><div class="chart" id="feedChart"></div></div>
+      <div class="card"><h2>Sürüdeki hayvan sayısı</h2><div class="chart" id="herdChart"></div></div>
+      <div class="card">
+        <h2>Sağmal yemi: hedef ve verilen oran</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Besin</th><th class="num">Hedef</th><th class="num">Verilen</th><th class="num">Yaş yem</th></tr></thead>
+          <tbody id="feedTable"></tbody>
+        </table></div>
+        <p class="legend">Oranlar kuru madde üzerindendir. Besi ve kuru dönem rasyonları ayrı denetlenir. Rasyon değişince toplam sıfırlanır.</p>
+      </div>
+      <div class="card genis">
+        <h2>Gerçekçilik karnesi</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Ölçü</th><th class="num">Simülasyon</th><th class="num">Örnek</th><th>Karşılaştırma</th></tr></thead>
+          <tbody id="report"></tbody>
+        </table></div>
+        <p class="legend">30 hayvanlık bir sürüde örnek sayısı az olduğu için oranlar şansa göre değişir. Kaynaklar farklı ülke ve yıllardan gelir; simulasyon/model.js dosyasında listelenir.</p>
+      </div>
+      <div class="card"><h2>Senaryo takvimi</h2><div id="plan"></div></div>
+      <div class="card">
+        <h2>Otomatik kontroller</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Kontrol</th><th class="num">Doğru</th><th class="num">Hatalı</th></tr></thead>
+          <tbody id="checks"></tbody>
+        </table></div>
+        <div id="failures"></div>
+      </div>
+      <div class="card"><h2>Bulunan zayıf noktalar</h2><div id="weak"></div></div>
+    </div>
+    <p class="legend" style="margin-block:14px 24px">Bazı oranlar yayımlanmış araştırmalardan, bazıları varsayımdan gelir. Simülasyon yazılımı sınar; kendi çiftliğinin sonuçlarını tahmin etmez, besleme veya tedavi önerisi vermez.</p>
+  </div>
+
+  <div id="panelView" role="tabpanel" aria-labelledby="tabPanel" hidden>
+    <p class="legend" style="margin:0 0 8px">Bu, kullandığın panelin kendisidir; burada yalnızca sanal hayvanlar var. Test bozulmasın diye kayıt yapılamaz.</p>
+    <iframe id="panel" title="Sanal veriyle çalışan çiftlik paneli"></iframe>
+  </div>
+</div>
+
+<dialog id="detail" aria-labelledby="detailTitle">
+  <h2 id="detailTitle"></h2>
+  <div class="scroll" id="detailBody"></div>
+  <div class="row" style="margin-top:14px">
+    <button id="openInPanel">Panelde göster</button>
+    <button class="primary" onclick="$('detail').close()">Kapat</button>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const num = (n) => Number(n).toLocaleString('tr-TR', { maximumFractionDigits: 1 });
+const val = (v, unit) => (v == null ? '—' : num(v) + ' ' + unit);
+const dateText = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('tr-TR', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+const ageText = (days) => (days < 60 ? days + ' günlük' : days < 730 ? Math.floor(days / 30.44) + ' aylık' : num(days / 365.25) + ' yaşında');
+const GROUPS = { sagmal: 'Sağmal', kuru: 'Kuruda', duve: 'Düve', besi: 'Besi', boga: 'Boğa', buzagi: 'Buzağı' };
+
+let view = null;
+let openAnimal = null;
+let panelReady = false;
+let panelBusy = false;
+const nodes = new Map();
+
+// ---- Kumanda ----
+async function control(action, value) {
+  try {
+    const res = await fetch('/sim/kontrol', { method: 'POST', headers: { 'X-Simulasyon': '1' }, body: JSON.stringify({ action, value }) });
+    if (!res.ok) console.warn('Komut şu an uygulanamadı:', action);
+  } catch { showConnectionLost(); }
+}
+$('play').onclick = () => control(view.status === 'calisiyor' ? 'duraklat' : 'baslat');
+$('step').onclick = () => control('adim');
+$('speed').onchange = (e) => control('hiz', e.target.value);
+$('reset').onclick = () => control('sifirla');
+document.querySelectorAll('[data-event]').forEach((b) => { b.onclick = () => control('olay', b.dataset.event); });
+
+const stream = new EventSource('/sim/akis');
+stream.onmessage = (e) => { view = JSON.parse(e.data); render(); };
+stream.onerror = showConnectionLost;
+
+function showConnectionLost() {
+  banner('Simülasyon bağlantısı koptu. Terminalde npm run simulasyon komutunun çalıştığını kontrol et.', true);
+}
+function banner(text, bad) {
+  $('banner').hidden = !text;
+  $('banner').textContent = text || '';
+  $('banner').classList.toggle('bad', !!bad);
+}
+
+// ---- Çizim ----
+function render() {
+  const { status, sim, error } = view;
+  const running = status === 'calisiyor';
+  $('play').textContent = status === 'bitti' ? '🏁 Bitti' : running ? '⏸ Duraklat' : sim && sim.day ? '▶ Devam et' : '▶ Başlat';
+  $('play').disabled = !['duraklatildi', 'calisiyor'].includes(status);
+  $('step').disabled = status !== 'duraklatildi';
+  $('reset').disabled = status === 'hazirlaniyor';
+  $('speed').value = view.speed;
+  document.querySelectorAll('[data-event]').forEach((b) => { b.disabled = $('play').disabled; });
+
+  if (!sim) {
+    $('when').textContent = 'Sanal çiftlik hazırlanıyor…';
+    banner(error, true);
+    panelReady = false;
+    $('panel').removeAttribute('src');
+    return;
+  }
+  const { ok, fail, observations } = sim.summary;
+  if (error) banner('Simülasyon durdu: ' + error, true);
+  else if (status === 'bitti') {
+    banner(`${fail ? '❌' : '✅'} Simülasyon bitti: ${num(ok)} doğru, ${num(fail)} hatalı kontrol. ${observations} zayıf nokta bulundu; ayrıntılar aşağıda.`, fail > 0);
+  } else banner(fail ? `❌ ${num(fail)} hatalı kontrol var. Ayrıntılar "Otomatik kontroller" bölümünde.` : '', true);
+
+  const conditions = [`ort. ${num(sim.temp)} °C`, sim.weather, sim.sensorsDown && 'Sensörler kapalı', sim.feedProblem && 'Bozuk yem'].filter(Boolean);
+  $('when').textContent = `${Math.min(Math.floor(Math.max(sim.day - 1, 0) / 365) + 1, 2)}. yıl, ${sim.day}. gün / ${sim.totalDays} · ${dateText(sim.date)}${conditions.length ? ' · ' + conditions.join(' · ') : ''}`;
+  $('bar').max = sim.totalDays;
+  $('bar').value = sim.day;
+
+  const females = sim.animals.filter((a) => a.gender === 'female').length;
+  $('stats').innerHTML = [
+    [`Hayvan (${females} ♀, ${sim.animals.length - females} ♂)`, sim.animals.length],
+    ['Doğan canlı buzağı', '🍼 ' + num(sim.born)],
+    ['Doğru kontrol', '✅ ' + num(ok)],
+    ['Hatalı kontrol', (fail ? '❌ ' : '') + num(fail)],
+    ['Zayıf nokta', (observations ? '⚠️ ' : '') + observations],
+    ['Tanka giren süt', num(sim.totals.tank) + ' L'],
+    ['Ayrılan süt', num(sim.totals.diverted) + ' L'],
+    ['Süt uyarısı', num(sim.totals.alerts)],
+    ['Davranış uyarısı', num(sim.totals.behavior)],
+    ['Paneldeki gebelik oranı', sim.pregnancyRate == null ? '—' : '%' + num(sim.pregnancyRate)],
+  ].map(([label, value]) => `<div class="stat"><span>${label}</span><b>${value}</b></div>`).join('');
+
+  renderFarm(sim);
+  renderEvents(sim.events);
+  lineChart('milkChart', sim, 'milk', 'L');
+  lineChart('feedChart', sim, 'feed', 'kg');
+  lineChart('herdChart', sim, 'herd', 'hayvan');
+  $('report').innerHTML = sim.report.map((r) => `<tr><td>${esc(r.name)}</td>
+    <td class="num">${r.value == null ? '—' : esc(typeof r.value === 'number' ? num(r.value) : r.value) + ' ' + esc(r.unit)}</td>
+    <td class="num">${r.n == null ? '' : num(r.n)}</td><td>${esc(r.reference)}</td></tr>`).join('');
+
+  $('feedTable').innerHTML = sim.feed.map((f) => `<tr><td>${esc(f.name)}</td><td class="num">%${num(f.target)}</td>
+    <td class="num">${f.actual == null ? '—' : '%' + num(f.actual)}</td><td class="num">${num(f.fresh)} kg</td></tr>`).join('');
+  $('plan').innerHTML = sim.scenarios.map((s) => `<div class="${s.day <= sim.day ? 'done' : ''}">${s.day <= sim.day ? '✓' : '○'} <b>${s.day}. gün</b> ${s.icon} ${esc(s.title)}</div>`).join('');
+  $('checks').innerHTML = Object.entries(sim.checks).map(([name, c]) => `<tr><td>${c.fail ? '❌' : '✅'} ${esc(name)}</td>
+    <td class="num">${num(c.ok)}</td><td class="num">${num(c.fail)}</td></tr>`).join('');
+  $('failures').innerHTML = sim.failures.map((f) => `<p style="color:var(--red);font-size:13px;overflow-wrap:anywhere"><b>${f.day}. gün, ${esc(f.category)}:</b> ${esc(f.detail)}</p>`).join('');
+  $('weak').innerHTML = sim.observations.length
+    ? sim.observations.map((o) => `<div class="weak"><b>⚠️ ${esc(o.title)}</b><p>${esc(o.text)}</p><p><b>Öneri:</b> ${esc(o.suggestion)}</p></div>`).join('')
+    : '<p class="empty">Henüz bulunmadı.</p>';
+
+  if (openAnimal && $('detail').open) showAnimal(openAnimal);
+  refreshPanel(sim);
+}
+
+function zoneOf(a) {
+  if (a.sick) return 'revir';
+  if (a.group === 'buzagi') return 'buzagi';
+  if (a.gender === 'male') return 'erkek';
+  return a.group === 'sagmal' ? 'sagmal' : 'kuru';
+}
+
+// Hayvanlar bölümlerin üstünde mutlak konumla durur; bölüm değişince yürüyerek geçer
+function renderFarm(sim) {
+  const farm = $('farm');
+  farm.classList.toggle('sicak', sim.weather === 'Aşırı sıcak');
+  farm.classList.toggle('kar', sim.weather === 'Kar fırtınası');
+
+  const ids = new Set(sim.animals.map((a) => a.id));
+  for (const [id, node] of nodes) {
+    if (ids.has(id)) continue;
+    node.remove();
+    nodes.delete(id);
+  }
+  for (const a of sim.animals) {
+    let node = nodes.get(a.id);
+    if (!node) {
+      node = document.createElement('button');
+      node.innerHTML = '<span class="marks"></span><span class="icon"></span><span class="name"></span><span class="value"></span>';
+      node.onclick = () => showAnimal(a.id);
+      farm.append(node);
+      nodes.set(a.id, node);
+    }
+    const marks = [a.born && '⭐', a.sick && '🤒', a.withdrawal && '⛔', a.alert && '📉', a.behavior && '🩺', a.daysToCalving != null && a.daysToCalving <= 60 && '🤰'].filter(Boolean);
+    const value = a.milk != null ? num(a.milk) + ' L' : num(a.weight) + ' kg';
+    node.className = `animal ${a.group === 'buzagi' ? 'kucuk' : ''} ${a.sick ? 'hasta' : a.alert || a.behavior ? 'uyari' : ''}`;
+    node.querySelector('.marks').textContent = marks.join('');
+    node.querySelector('.icon').textContent = a.group === 'buzagi' ? '🐮' : a.gender === 'male' ? '🐂' : '🐄';
+    node.querySelector('.name').textContent = (a.gender === 'male' ? '♂ ' : '♀ ') + a.name;
+    node.querySelector('.value').textContent = value;
+    node.setAttribute('aria-label', [a.name, a.gender === 'male' ? 'erkek' : 'dişi', value, a.sick, a.withdrawal && 'arınma sürüyor', a.alert && 'süt uyarısı', a.behavior && 'davranış uyarısı'].filter(Boolean).join(', '));
+  }
+  placeAnimals(sim);
+}
+
+function placeAnimals(sim) {
+  const W = 88, H = 88, TOP = 36;
+  const groups = {};
+  for (const a of sim.animals) (groups[zoneOf(a)] ||= []).push(a);
+  const zones = [...document.querySelectorAll('.zone')].map((el) => {
+    const list = groups[el.dataset.zone] || [];
+    const cols = Math.max(1, Math.floor((el.clientWidth - 8) / W));
+    // Bölümün son yüksekliği hemen hesaplanabilsin diye geçiş kapatılır
+    el.style.transition = 'none';
+    el.style.minHeight = TOP + Math.max(1, Math.ceil(list.length / cols)) * H + 'px';
+    return { el, list, cols };
+  });
+  for (const { el, list, cols } of zones) {
+    list.forEach((a, i) => {
+      const x = el.offsetLeft + 8 + (i % cols) * W;
+      const y = el.offsetTop + TOP + Math.floor(i / cols) * H;
+      nodes.get(a.id).style.transform = `translate(${x}px, ${y}px)`;
+    });
+  }
+}
+addEventListener('resize', () => { if (view && view.sim) placeAnimals(view.sim); });
+
+function renderEvents(events) {
+  $('events').innerHTML = [...events].reverse().map((e) =>
+    `<li class="${e.level}"><small>${e.day}. gün</small> ${e.icon} ${esc(e.text)}</li>`).join('');
+}
+
+// Tek seri çizgi grafik; hava olayları arka planda gölgelenir
+function lineChart(id, sim, key, unit) {
+  const box = $(id);
+  const data = sim.series.filter((d) => d.day > 0);
+  if (!data.length) {
+    box.innerHTML = '<p class="empty">Simülasyon başlayınca burada görünecek.</p>';
+    return;
+  }
+  const W = 600, H = 190, L = 48, R = 12, T = 12, B = 26;
+  const values = data.map((d) => d[key]);
+  const top = Math.max(...values);
+  const step = top > 800 ? 200 : top > 150 ? 100 : 10;
+  const low = Math.max(0, Math.floor((Math.min(...values) - step / 4) / step) * step);
+  const high = Math.ceil((Math.max(...values) + step / 4) / step) * step;
+  const x = (day) => L + ((day - 1) / (sim.totalDays - 1)) * (W - L - R);
+  const y = (v) => T + (1 - (v - low) / (high - low)) * (H - T - B);
+  const dayWidth = (W - L - R) / (sim.totalDays - 1);
+  const ticks = [];
+  for (let v = low; v <= high; v += Math.max(step, Math.ceil((high - low) / step / 4) * step)) ticks.push(v);
+  const last = data[data.length - 1];
+  box.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Son gün ${num(last[key])} ${unit}">
+      ${data.filter((d) => d.label).map((d) => `<rect x="${x(d.day) - dayWidth / 2}" y="${T}" width="${dayWidth}" height="${H - T - B}" fill="#e2e8f0"/>`).join('')}
+      ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e2e8f0"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#64748b">${num(v)}</text>`).join('')}
+      ${[1, 183, 365, 548, 730].filter((d) => d <= sim.totalDays).map((d) => `<text x="${x(d)}" y="${H - 6}" text-anchor="${d === 1 ? 'start' : d === sim.totalDays ? 'end' : 'middle'}" font-size="11" fill="#64748b">${d}. gün</text>`).join('')}
+      <polyline points="${data.map((d) => `${x(d.day)},${y(d[key])}`).join(' ')}" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <line class="cross" y1="${T}" y2="${H - B}" stroke="#94a3b8" visibility="hidden"/>
+      <circle class="dot" cx="${x(last.day)}" cy="${y(last[key])}" r="4.5" fill="#2a78d6" stroke="#fff" stroke-width="2"/>
+    </svg><div class="tip" hidden></div>`;
+  const svg = box.querySelector('svg');
+  const tip = box.querySelector('.tip');
+  const cross = box.querySelector('.cross');
+  const dot = box.querySelector('.dot');
+  svg.onpointermove = (e) => {
+    const rect = svg.getBoundingClientRect();
+    const day = 1 + (((e.clientX - rect.left) / rect.width) * W - L) / dayWidth;
+    const d = data.reduce((best, item) => (Math.abs(item.day - day) < Math.abs(best.day - day) ? item : best));
+    const cx = x(d.day);
+    cross.setAttribute('x1', cx);
+    cross.setAttribute('x2', cx);
+    cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', cx);
+    dot.setAttribute('cy', y(d[key]));
+    tip.hidden = false;
+    tip.textContent = `${num(d[key])} ${unit} · ${dateText(d.date)}${d.label ? ' · ' + d.label : ''}`;
+    tip.style.left = Math.max(0, Math.min((cx / W) * rect.width - tip.offsetWidth / 2, rect.width - tip.offsetWidth)) + 'px';
+  };
+  svg.onpointerleave = () => {
+    tip.hidden = true;
+    cross.setAttribute('visibility', 'hidden');
+    dot.setAttribute('cx', x(last.day));
+    dot.setAttribute('cy', y(last[key]));
+  };
+}
+
+// ---- Hayvan ayrıntısı ----
+function showAnimal(id) {
+  const a = view.sim && view.sim.animals.find((x) => x.id === id);
+  if (!a) { $('detail').close(); return; }
+  openAnimal = id;
+  $('detailTitle').textContent = `${a.gender === 'male' ? '♂' : '♀'} ${a.name} · ${a.tag}`;
+  const rows = [
+    ['Durum', a.sick || GROUPS[a.group]],
+    ['Yaş', ageText(a.age)],
+    ...(a.gender === 'female' && a.group !== 'buzagi' ? [['Doğum sayısı', num(a.parity)]] : []),
+    ...(a.mother ? [['Annesi', a.mother]] : []),
+    ['Irk', a.breed],
+    ['Gerçek kilo (simülasyon)', val(a.weight, 'kg')],
+    ['Sistemdeki son tartım', val(a.sysWeight, 'kg')],
+    ['Sonraki tartım', a.nextWeighing ? dateText(a.nextWeighing) : '—'],
+    ...(a.gender === 'female' ? [['Bugünkü süt', val(a.milk, 'L')]] : []),
+    ['Yatma / yemlik', `${val(a.lying, 'saat')} / ${val(a.feeding, 'saat')}`],
+    ['İştah', '%' + Math.round(a.intake * 100)],
+    ['Arınma', a.withdrawal ? `⛔ ${dateText(a.withdrawal)} dahil` : 'Yok'],
+    ['Sağım kapısı', a.gate === 'ALLOW_TANK' ? '✅ Tanka' : a.gate ? '⛔ Ayır' : '—'],
+    ...(a.daysToCalving != null ? [['Beklenen doğum', a.daysToCalving >= 0 ? a.daysToCalving + ' gün kaldı' : -a.daysToCalving + ' gün gecikti']] : []),
+    ...(a.feed ? [
+      ['Kuru madde hedefi', `${num(a.feed.dm)} kg (kilonun %${num(a.feed.percent)}'i)`],
+      ...a.feed.items.map((i) => [i.name + ' (yaş)', num(i.fresh_kg) + ' kg']),
+      ['Toplam yaş yem', num(a.feed.fresh) + ' kg'],
+    ] : [['Yem planı', a.group === 'buzagi' ? 'Yetişkin planı kapalı (buzağı)' : view.sim.day ? 'Kilo girilmediği için yok' : 'İlk gün hesaplanacak']]),
+  ];
+  $('detailBody').innerHTML = `<table>${rows.map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td class="num">${esc(v)}</td></tr>`).join('')}</table>`;
+  if (!$('detail').open) $('detail').showModal();
+}
+$('detail').onclose = () => { openAnimal = null; };
+$('openInPanel').onclick = () => {
+  const id = openAnimal;
+  $('detail').close();
+  showTab(true);
+  const select = () => $('panel').contentWindow.selectCow(id);
+  if (panelReady) select();
+  else $('panel').addEventListener('load', () => setTimeout(select, 800), { once: true });
+};
+
+// ---- Gerçek panel ----
+function showTab(panel) {
+  $('farmView').hidden = panel;
+  $('panelView').hidden = !panel;
+  $('tabFarm').setAttribute('aria-selected', String(!panel));
+  $('tabPanel').setAttribute('aria-selected', String(panel));
+  if (!view || !view.sim) return;
+  if (panel) refreshPanel(view.sim);
+  else placeAnimals(view.sim);
+}
+$('tabFarm').onclick = () => showTab(false);
+$('tabPanel').onclick = () => showTab(true);
+$('panel').onload = () => {
+  panelReady = $('panel').hasAttribute('src') && typeof $('panel').contentWindow.refreshAll === 'function';
+};
+
+// Panelin kendi yenileme işlevini çağırır; açık bir pencere varsa beklenir
+async function refreshPanel(sim) {
+  if ($('panelView').hidden) return;
+  const frame = $('panel');
+  if (!frame.hasAttribute('src')) { frame.src = '/panel'; return; }
+  if (!panelReady || panelBusy) return;
+  const w = frame.contentWindow;
+  w.__simDay = sim.date;
+  if (!w.document.getElementById('modal').classList.contains('hidden')) return;
+  panelBusy = true;
+  try {
+    await w.refreshAll();
+  } catch {
+    // Seçili hayvan silinmiş veya sanal sunucu o an kapalı olabilir
+    panelReady = false;
+    w.location.reload();
+  } finally {
+    panelBusy = false;
+  }
+}
+</script>
+</body>
+</html>

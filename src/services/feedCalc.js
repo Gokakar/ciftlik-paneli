@@ -1,12 +1,18 @@
 // Yem rasyonu hesaplama.
-// Bir süt ineği günde canlı ağırlığının yaklaşık %2,5 – %3,5'i kadar KURU MADDE tüketmelidir.
-// Rasyondaki her besinin karışımdaki payı kuru madde bazında tanımlanır; besinin kendi
-// kuru madde oranı (ör. silaj ~%32, arpa ~%89) kullanılarak tartıda konulacak yaş miktar bulunur.
+// Sağmal rasyonu: inek günde canlı ağırlığının yaklaşık %2,5 – %3,5'i kadar KURU MADDE tüketmelidir.
+// Besi ve kuru dönem rasyonları ayrıdır; karışımı kullanıcı (veteriner/zooteknist önerisiyle) girer.
+// Her besinin karışımdaki payı kuru madde bazındadır; besinin kendi kuru madde oranı
+// (ör. silaj ~%32, arpa ~%89) kullanılarak tartıda konulacak yaş miktar bulunur.
 
 const db = require('../db');
+const { currentStatus, CALF_MESSAGE } = require('./animalStatus');
 
 const DM_MIN_PERCENT = 2.5;
 const DM_MAX_PERCENT = 3.5;
+const DM_DEFAULT_PERCENT = 3.0;
+
+const RATION_LABELS = { lactating: 'Sağmal Rasyonu', dry: 'Kuru Dönem Rasyonu', fattening: 'Besi Rasyonu' };
+const DRY_NOTE = 'Kuru dönem rasyonu veteriner hekim kontrolünde ayrıca belirlenmelidir';
 
 /**
  * Kuru madde tüketim oranını süt verimine göre seçer:
@@ -14,23 +20,27 @@ const DM_MAX_PERCENT = 3.5;
  * Süt verisi yoksa orta değer (%3,0) kullanılır.
  */
 function dmPercentFor(milkLiters) {
-  if (milkLiters == null) return 3.0;
+  if (milkLiters == null) return DM_DEFAULT_PERCENT;
   const ratio = Math.min(Math.max(milkLiters / 40, 0), 1);
   return round(DM_MIN_PERCENT + ratio * (DM_MAX_PERCENT - DM_MIN_PERCENT), 1);
 }
 
-function getIngredients() {
-  return db.prepare('SELECT * FROM feed_ingredients ORDER BY sort_order, id').all();
+/** Bir rasyonun besinleri ve (besi/kuru dönemde) girilen kuru madde oranı */
+function getRation(type) {
+  const settings = db.prepare('SELECT dm_percent FROM feed_rations WHERE ration_type = ?').get(type);
+  return {
+    type,
+    label: RATION_LABELS[type],
+    dm_percent: settings ? settings.dm_percent : null,
+    ingredients: db
+      .prepare('SELECT * FROM feed_ingredients WHERE ration_type = ? ORDER BY sort_order, id')
+      .all(type),
+  };
 }
 
-/**
- * Bir inek için günlük yem planı.
- * @returns {object|null} kilo bilinmiyorsa null
- */
-function computePlan(weightKg, milkLiters, ingredients = getIngredients()) {
-  if (!weightKg || weightKg <= 0) return null;
+const getRations = () => Object.fromEntries(Object.keys(RATION_LABELS).map((type) => [type, getRation(type)]));
 
-  const dmPercent = dmPercentFor(milkLiters);
+function computePlan(weightKg, milkLiters, ingredients, dmPercent = dmPercentFor(milkLiters)) {
   const dmTarget = (weightKg * dmPercent) / 100;
   const totalShare = ingredients.reduce((s, i) => s + i.ration_percent, 0) || 1;
 
@@ -61,25 +71,51 @@ function computePlan(weightKg, milkLiters, ingredients = getIngredients()) {
   };
 }
 
-// İneğin son süt kaydını bulup planını üretir.
-function planForCow(cow, ingredients = getIngredients()) {
-  const last = db
+function lastMilk(cowId) {
+  const row = db
     .prepare(
       `SELECT milk_liters FROM daily_records
        WHERE cow_id = ? AND milk_liters IS NOT NULL
        ORDER BY record_date DESC LIMIT 1`
     )
-    .get(cow.id);
-  return computePlan(cow.current_weight, last ? last.milk_liters : null, ingredients);
+    .get(cowId);
+  return row ? row.milk_liters : null;
+}
+
+/**
+ * Hayvanın durumuna uygun rasyonla günlük yem planı.
+ * reason: 'calf' | 'no_weight' | 'no_ration' | null. message: kullanıcıya gösterilecek açıklama.
+ * Karışımı girilmemiş besi rasyonunda plan yalnızca kuru madde hedefini içerir (items boştur).
+ */
+function feedForCow(cow, rations = getRations()) {
+  const status = currentStatus(cow);
+  if (status === 'calf') return { ration_type: null, plan: null, reason: 'calf', message: CALF_MESSAGE };
+
+  const type = status || 'lactating'; // durumu seçilmemiş dişide sağmal rasyonu
+  const { ingredients, dm_percent: customPercent } = rations[type];
+  const base = {
+    ration_type: type,
+    ration_label: RATION_LABELS[type],
+    custom_dm: customPercent !== null,
+    note: type === 'dry' ? DRY_NOTE : null,
+    plan: null,
+    reason: null,
+    message: null,
+  };
+  if (!(cow.current_weight > 0)) {
+    return { ...base, reason: 'no_weight', message: 'Yem hesabı için hayvanın kilosu gerekli' };
+  }
+  if (type === 'lactating') {
+    return { ...base, plan: computePlan(cow.current_weight, lastMilk(cow.id), ingredients) };
+  }
+
+  const missing = ingredients.length ? {} : { reason: 'no_ration', message: `${RATION_LABELS[type]} henüz girilmedi` };
+  // Kuru dönemde hazır bir oran kullanılmaz; miktar yalnızca girilen rasyondan hesaplanır
+  if (type === 'dry' && missing.reason) return { ...base, ...missing };
+  const plan = computePlan(cow.current_weight, null, ingredients, customPercent ?? DM_DEFAULT_PERCENT);
+  return { ...base, plan, ...missing };
 }
 
 const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
 
-module.exports = {
-  computePlan,
-  planForCow,
-  getIngredients,
-  dmPercentFor,
-  DM_MIN_PERCENT,
-  DM_MAX_PERCENT,
-};
+module.exports = { feedForCow, getRation, getRations, RATION_LABELS, DM_MIN_PERCENT, DM_MAX_PERCENT };

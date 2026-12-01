@@ -40,8 +40,8 @@ const BREED_GROUPS = [
 ];
 
 const GENDERS = [
-  { value: 'disi', label: 'Dişi' },
-  { value: 'erkek', label: 'Erkek' },
+  { value: 'female', label: 'Dişi' },
+  { value: 'male', label: 'Erkek' },
 ];
 
 // Irk adı → verim tipi ('sut' | 'et' | 'kombine'); listede yoksa null
