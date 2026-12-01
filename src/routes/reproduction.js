@@ -18,7 +18,7 @@ router.put('/:id/result', handle((req, res) => {
 }));
 
 router.put('/:id/calving', handle((req, res) => {
-  res.json(repro.recordCalving(req.params.id, req.body.actual_calving_date));
+  res.json(repro.recordCalving(req.params.id, req.body));
 }));
 
 module.exports = router;

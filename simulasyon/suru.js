@@ -21,6 +21,14 @@ const duve = (name, breed, weight, ageDays, extra = {}) =>
 const erkek = (name, breed, weight, ageDays, group = 'besi', extra = {}) =>
   ({ name, breed, weight, ageDays, gender: 'male', group, ...extra });
 
+// Başlangıçtaki aile bağları: [yavru, anne, baba]. Böylece bu hayvanların yavrularında büyükanne de görünür.
+const FAMILIES = [
+  ['Lale', 'Duru', null],
+  ['Boncuk', 'Sakız', null],
+  ['Yaman', null, 'Koçero'],
+  ['Poyraz', null, 'Koçero'],
+];
+
 const HERD = [
   // 16 sağmal
   sagmal('Papatya', HOLSTEIN, 640, 36, 60, 2, { role: 'mastitis' }),
@@ -71,4 +79,4 @@ const NAMES = {
     + 'Volkan Yağız Yiğit Zorba Alp Ateş Barut Baron Cesur Duman Ejder Gazi Hızır Kılıç Korkut Mert Pars Tarçın Uğur').split(' '),
 };
 
-module.exports = { HERD, REPLACEMENT, NAMES, pregnantHeifer };
+module.exports = { FAMILIES, HERD, REPLACEMENT, NAMES, pregnantHeifer };

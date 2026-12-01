@@ -1,11 +1,18 @@
 // Periyodik kilo kontrolü: inek başına tek plan (sıradaki tarih + isteğe bağlı periyot) ve tartım geçmişi.
 const db = require('../db');
+const { requireInHerd, isCalf } = require('./animalStatus');
+const { lastCalving } = require('./calving');
 const { today, isValidDate, requirePastDate, addDays, daysUntil } = require('../utils/dates');
 const { fail, isEmpty, toBool, toNumber } = require('../utils/http');
 
-// Önceki tartımdan bu sınırlardan BİRİNİ aşan fark onay ister
+// Önceki tartımdan bu sınırlardan BİRİNİ aşan fark onay ister.
+// Geçen süredeki olağan büyüme ve doğumdaki kilo kaybı için sınır genişler (bkz. allowedChange).
 const MAX_CHANGE_PERCENT = 15;
 const MAX_CHANGE_KG = 50;
+const DAILY_GAIN_KG = { calf: 1.2, growing: 1.8, adult: 1 }; // olağan en yüksek günlük artış
+const GROWING_AGE_DAYS = 900;
+const MAX_GAIN_DAYS = 60; // daha uzun aradan sonra da sınır bundan fazla genişlemez
+const CALVING_LOSS_PERCENT = 20;
 
 function getPlan(cowId) {
   return db.prepare('SELECT * FROM weight_plans WHERE cow_id = ?').get(cowId) || null;
@@ -24,11 +31,30 @@ function parseWeight(value) {
   return weight;
 }
 
-/** Yazım hatasına karşı: kilo öncekinden çok farklıysa ve onay (forceSave) yoksa kaydı durdurur */
-function confirmChange(previous, weight, forceSave) {
+/** Önceki tartıma göre onaysız kabul edilen en fazla artış ve azalış (kg) */
+function allowedChange(cow, previous, fromDate, date) {
+  const base = Math.min(MAX_CHANGE_KG, (previous * MAX_CHANGE_PERCENT) / 100);
+  if (!fromDate) return { up: base, down: base };
+
+  const age = isValidDate(cow.birth_date) ? daysUntil(date, cow.birth_date) : null;
+  let stage = cow.gender === 'male' || (age !== null && age < GROWING_AGE_DAYS) ? 'growing' : 'adult';
+  if (isCalf(cow, date)) stage = 'calf';
+  const days = Math.min(Math.max(daysUntil(date, fromDate), 0), MAX_GAIN_DAYS);
+
+  const calving = cow.gender === 'male' ? null : lastCalving(cow.id, date);
+  const calved = calving && calving >= fromDate;
+  return {
+    up: Math.max(base, days * DAILY_GAIN_KG[stage]),
+    down: calved ? Math.max(base, (previous * CALVING_LOSS_PERCENT) / 100) : base,
+  };
+}
+
+/** Yazım hatasına karşı: kilo öncekinden beklenmedik kadar farklıysa ve onay (forceSave) yoksa kaydı durdurur */
+function confirmChange(cow, previous, weight, forceSave, { from = null, date = today() } = {}) {
   if (!previous || toBool(forceSave)) return;
-  const diff = Math.abs(weight - previous);
-  if (diff <= MAX_CHANGE_KG && (diff / previous) * 100 <= MAX_CHANGE_PERCENT) return;
+  const { up, down } = allowedChange(cow, previous, from, date);
+  const diff = Math.round((weight - previous) * 1000) / 1000;
+  if (diff <= up && -diff <= down) return;
   fail(409, `Önceki tartımdan (${previous} kg) çok farklı bir değer (${weight} kg) girdiniz. Emin misiniz?`, {
     requiresConfirmation: true,
     previous_weight: previous,
@@ -40,11 +66,11 @@ function confirmChange(previous, weight, forceSave) {
 function previousWeight(cowId, date) {
   const row = db
     .prepare(
-      `SELECT weight_kg FROM weight_records WHERE cow_id = ? AND weighed_date <= ?
+      `SELECT weight_kg, weighed_date FROM weight_records WHERE cow_id = ? AND weighed_date <= ?
        ORDER BY weighed_date = ?, weighed_date DESC LIMIT 1`
     )
     .get(cowId, date, date);
-  return row ? row.weight_kg : null;
+  return row || null;
 }
 
 /**
@@ -62,11 +88,7 @@ function getGain(cowId) {
   return { last: between(list[0], list[1]), total: between(list[0], list[list.length - 1]) };
 }
 
-function requireCow(cowId) {
-  const cow = db.prepare('SELECT id FROM cows WHERE id = ?').get(Number(cowId));
-  if (!cow) fail(404, 'İnek bulunamadı');
-  return cow;
-}
+const requireCow = (cowId) => requireInHerd(db.prepare('SELECT * FROM cows WHERE id = ?').get(Number(cowId)));
 
 function writePlan(cowId, nextDate, intervalDays) {
   db.prepare(
@@ -86,7 +108,7 @@ function savePlan(body) {
     fail(400, 'Tekrar süresi 1–730 arası tam gün olmalı');
   }
 
-  const cows = body.cow_id === 'all' ? db.prepare('SELECT id FROM cows').all() : [requireCow(body.cow_id)];
+  const cows = body.cow_id === 'all' ? db.prepare('SELECT id FROM cows WHERE exit_type IS NULL').all() : [requireCow(body.cow_id)];
   if (!cows.length) fail(400, 'Plan yapılacak inek yok');
   db.transaction(() => cows.forEach((c) => writePlan(c.id, nextDate, interval)))();
   return { planned: cows.length };
@@ -98,8 +120,8 @@ function deletePlan(cowId) {
 }
 
 // Hayvan eklenirken girilen kilo ilk tartım olarak saklanır (plana dokunmaz)
-function addInitialWeight(cowId, weight) {
-  db.prepare('INSERT INTO weight_records (cow_id, weighed_date, weight_kg) VALUES (?, ?, ?)').run(cowId, today(), weight);
+function addInitialWeight(cowId, weight, date) {
+  db.prepare('INSERT INTO weight_records (cow_id, weighed_date, weight_kg) VALUES (?, ?, ?)').run(cowId, date, weight);
 }
 
 /**
@@ -119,7 +141,8 @@ function recordWeight(body) {
   if (isEmpty(next)) next = null;
   else if (!isValidDate(next) || next <= date) fail(400, 'Sonraki kontrol tarihi tartım tarihinden sonra olmalı');
 
-  confirmChange(previousWeight(cow.id, date), weight, body.forceSave);
+  const previous = previousWeight(cow.id, date);
+  if (previous) confirmChange(cow, previous.weight_kg, weight, body.forceSave, { from: previous.weighed_date, date });
 
   db.transaction(() => {
     db.prepare(

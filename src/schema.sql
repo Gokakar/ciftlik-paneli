@@ -9,11 +9,20 @@ CREATE TABLE IF NOT EXISTS cows (
   breed          TEXT,                             -- Irk (listeden seçilir, bkz. src/breeds.js)
   gender         TEXT,                             -- female | male
   birth_date     TEXT,                             -- Doğum tarihi (YYYY-MM-DD)
-  status         TEXT,                             -- lactating | dry | calf | fattening (NULL = seçilmedi)
+  status         TEXT,                             -- lactating | dry | heifer | calf | fattening (NULL = seçilmedi)
                                                    -- Güncel değer yaşa göre hesaplanır: services/animalStatus.js
   current_weight REAL,                             -- Güncel kilo (kg)
   health_status  TEXT    NOT NULL DEFAULT 'saglikli', -- saglikli | hasta | tedavi
   notes          TEXT,
+  -- Soy ağacı: anne/baba sistemdeyse id, değilse yalnızca adı (ör. sperma kodu)
+  mother_id      INTEGER REFERENCES cows(id),
+  mother_name    TEXT,
+  father_id      INTEGER REFERENCES cows(id),
+  father_name    TEXT,
+  -- Sürüden ayrılan hayvan silinmez, işaretlenir (NULL = sürüde)
+  exit_type      TEXT,                             -- sold | dead | slaughtered
+  exit_date      DATE,
+  exit_note      TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -26,8 +35,8 @@ CREATE TABLE IF NOT EXISTS health_events (
   treatment   TEXT,                                -- Uygulanan tedavi
   is_resolved INTEGER NOT NULL DEFAULT 0,          -- 0 = devam ediyor, 1 = iyileşti
   is_antibiotic         INTEGER NOT NULL DEFAULT 0, -- 1 = antibiyotik tedavisi
-  milk_withdrawal_until DATE,                      -- Arınma bitişi (bu gün dahil süt ayrılır)
-  meat_withdrawal_until DATE,                      -- Erkeklerde kesim (et) arınma bitişi
+  milk_withdrawal_until DATE,                      -- Dişide süt arınması bitişi (bu gün dahil süt ayrılır)
+  meat_withdrawal_until DATE,                      -- Kesim (et) arınması bitişi
   created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (cow_id) REFERENCES cows(id) ON DELETE CASCADE
 );
@@ -62,15 +71,17 @@ CREATE TABLE IF NOT EXISTS alerts (
   current_milk  REAL,                              -- O günkü süt (30 günlükte son 10 gün ortalaması)
   drop_percent  REAL,                              -- Düşüş yüzdesi
   details       TEXT,                              -- Davranış sapmaları (JSON)
+  priority      TEXT    NOT NULL DEFAULT 'high',   -- high (önemli) | watch (takip)
+  cause         TEXT,                              -- heat | heat_or_health (kızgınlık da olabilir) | late_pregnancy
   ai_report     TEXT,                              -- Yapay zeka analizi (Markdown)
-  ai_status     TEXT    NOT NULL DEFAULT 'bekliyor', -- bekliyor | hazir | hata
+  ai_status     TEXT    NOT NULL DEFAULT 'bekliyor', -- bekliyor | hazir | hata | yok (rapor üretilmez)
   is_read       INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (cow_id) REFERENCES cows(id) ON DELETE CASCADE
 );
 
 -- Yem rasyonları: karışımdaki besinler
--- ration_type: lactating (sağmal) | dry (kuru dönem) | fattening (besi)
+-- ration_type: lactating (sağmal) | dry (kuru dönem) | heifer (düve) | fattening (besi)
 -- ration_percent: besinin karışımdaki payı, KURU MADDE bazında (toplam %100)
 -- dry_matter_percent: besinin kendi kuru madde oranı (ör. silaj ~%32, arpa ~%89)
 CREATE TABLE IF NOT EXISTS feed_ingredients (
@@ -82,9 +93,9 @@ CREATE TABLE IF NOT EXISTS feed_ingredients (
   sort_order         INTEGER NOT NULL DEFAULT 0
 );
 
--- Besi ve kuru dönem rasyonunda günlük kuru madde (canlı ağırlığın yüzdesi)
+-- Sağmal dışındaki rasyonlarda günlük kuru madde (canlı ağırlığın yüzdesi)
 CREATE TABLE IF NOT EXISTS feed_rations (
-  ration_type TEXT PRIMARY KEY,                    -- dry | fattening
+  ration_type TEXT PRIMARY KEY,                    -- dry | heifer | fattening
   dm_percent  REAL NOT NULL
 );
 
@@ -95,8 +106,10 @@ CREATE TABLE IF NOT EXISTS reproduction_records (
   insemination_date     DATE    NOT NULL,          -- Tohumlama tarihi
   attempt_number        INTEGER NOT NULL DEFAULT 1, -- Kaçıncı tohumlama
   is_pregnant           INTEGER,                   -- NULL = sonuç bekleniyor, 0 = gebe değil, 1 = gebe
-  expected_calving_date DATE    NOT NULL,          -- Tohumlama + 280 gün
+  expected_calving_date DATE    NOT NULL,          -- Tohumlama + ırka göre gebelik süresi
   actual_calving_date   DATE,                      -- Gerçekleşen doğum (girilince uyarılar kapanır)
+  sire_id               INTEGER REFERENCES cows(id), -- Boğa sistemdeyse
+  sire_name             TEXT,                      -- Değilse boğanın adı veya sperma kodu
   created_at            TEXT    NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (cow_id) REFERENCES cows(id) ON DELETE CASCADE,
   UNIQUE (cow_id, insemination_date)
@@ -153,5 +166,6 @@ CREATE TABLE IF NOT EXISTS notification_reads (
 );
 
 CREATE INDEX IF NOT EXISTS idx_daily_cow_date ON daily_records(cow_id, record_date);
+CREATE INDEX IF NOT EXISTS idx_daily_date     ON daily_records(record_date);
 CREATE INDEX IF NOT EXISTS idx_alerts_cow     ON alerts(cow_id);
 CREATE INDEX IF NOT EXISTS idx_health_cow     ON health_events(cow_id);

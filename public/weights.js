@@ -12,22 +12,22 @@ function weightSection(cow) {
     const prev = cow.weight_history[i + 1];
     const diff = prev ? Math.round((w.weight_kg - prev.weight_kg) * 10) / 10 : null;
     const diffText = diff ? `<span class="text-xs text-slate-500">(${diff > 0 ? '+' : ''}${diff} kg)</span>` : '';
-    return `<div class="border-t py-1.5 text-sm flex justify-between"><span>${w.weighed_date}</span><span><b>${w.weight_kg} kg</b> ${diffText}</span></div>`;
+    return `<div class="border-t py-1.5 text-sm flex justify-between"><span>${trDate(w.weighed_date)}</span><span><b>${w.weight_kg} kg</b> ${diffText}</span></div>`;
   }).join('');
   return `
-    <div class="bg-white rounded-xl p-5">
+    <div class="card">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <h3 class="font-semibold">⚖️ Kilo Kontrolü</h3>
-        <span class="flex gap-3 text-sm text-emerald-700">
+        ${sectionTitle('scale', 'Kilo Kontrolü')}
+        <span data-edit class="flex flex-wrap gap-3 text-sm font-semibold text-emerald-800">
           <button onclick="openWeighing()" class="hover:underline">+ Kilo Gir</button>
           <button onclick="openWeightPlan(${cow.id})" class="hover:underline">${plan ? 'Planı Değiştir' : 'Plan Yap'}</button>
           ${plan ? `<button onclick="deleteWeightPlan(${cow.id})" class="text-red-600 hover:underline">Planı Sil</button>` : ''}
         </span>
       </div>
-      <p class="text-sm mb-3">${plan
-        ? `Sıradaki kontrol: <b class="${late ? 'text-red-600' : ''}">${plan.next_date}${late ? ' (gecikti)' : ''}</b> · ${repeat}`
-        : '<span class="text-slate-400">Planlanmış kilo kontrolü yok.</span>'}</p>
-      ${history ? `<div class="max-h-60 overflow-y-auto">${history}</div>` : '<p class="text-slate-400 text-sm">Henüz tartım kaydı yok.</p>'}
+      <p data-edit class="text-sm mb-3">${plan
+        ? `Sıradaki kontrol: <b class="${late ? 'text-red-600' : ''}">${trDate(plan.next_date)}${late ? ' (gecikti)' : ''}</b> · ${repeat}`
+        : '<span class="text-slate-500">Planlanmış kilo kontrolü yok.</span>'}</p>
+      ${history ? `<div class="max-h-60 overflow-y-auto">${history}</div>` : '<p class="empty">Henüz tartım kaydı yok.</p>'}
     </div>`;
 }
 
@@ -37,7 +37,7 @@ function openWeightPlan(cowId) {
   const plan = cowId && weightCow && weightCow.id === cowId ? weightCow.weight_plan : null;
   showModal('Kilo Kontrol Planı', `
     ${selectField('Kimin için *', 'cow_id', [['all', 'Tüm sürü'], ...HERD.map((c) => [c.id, cowLabel(c)])])}
-    <p id="planAllNote" class="text-xs text-amber-700 mb-3">Tüm hayvanların mevcut kilo planı bu tarihle değiştirilir.</p>
+    <p id="planAllNote" class="text-xs text-amber-800 mb-3">Tüm hayvanların mevcut kilo planı bu tarihle değiştirilir.</p>
     ${field('Kontrol Tarihi *', 'next_date', 'date', true, plan ? plan.next_date : '', `min="${today()}"`)}
     ${field('Kaç günde bir tekrarlansın? (boşsa tek seferlik)', 'interval_days', 'number', false, (plan && plan.interval_days) || '', 'min="1" max="730"')}
     <p class="text-xs text-slate-500 mb-2">5 gün kala, 1 gün kala ve o gün bildirim verilir.</p>

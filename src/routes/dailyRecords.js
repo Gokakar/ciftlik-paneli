@@ -2,7 +2,8 @@
 const express = require('express');
 const db = require('../db');
 const { evaluateMilkDrop, evaluateMilkTrend } = require('../services/milkAnalysis');
-const { isCalf, currentStatus } = require('../services/animalStatus');
+const { isCalf, currentStatus, requireInHerd } = require('../services/animalStatus');
+const openAlerts = require('../services/openAlerts');
 const { requirePastDate } = require('../utils/dates');
 const { fail, handle, isEmpty, toNumber } = require('../utils/http');
 
@@ -26,13 +27,15 @@ router.post('/', handle((req, res) => {
   if (!cow_id || !record_date) {
     return res.status(400).json({ error: 'cow_id ve record_date zorunludur' });
   }
-  const cow = db.prepare('SELECT * FROM cows WHERE id = ?').get(cow_id);
-  if (!cow) return res.status(404).json({ error: 'İnek bulunamadı' });
+  const cow = requireInHerd(db.prepare('SELECT * FROM cows WHERE id = ?').get(cow_id));
   if (cow.gender === 'male') return res.status(400).json({ error: 'Erkek hayvana süt kaydı girilemez' });
   const milk = parseMilk(milk_liters);
   requirePastDate(record_date, 'Kayıt tarihi');
   if (isCalf(cow)) fail(400, 'Buzağı dönemindeki hayvana süt kaydı girilemez');
   if (isCalf(cow, record_date)) fail(400, 'Hayvan bu kayıt tarihinde henüz buzağı dönemindeydi');
+  if (currentStatus(cow) === 'heifer') {
+    fail(400, 'Düveye süt kaydı girilemez. Doğurduysa önce doğumu kaydedin veya Düzenle bölümünden durumunu Sağmal yapın');
+  }
   if (currentStatus(cow) === 'dry') {
     fail(400, 'Bu inek kuruda, süt kaydı girilemez. Yeniden sağılıyorsa önce Düzenle bölümünden durumunu Sağmal yapın');
   }
@@ -60,6 +63,24 @@ router.post('/', handle((req, res) => {
   res.status(201).json({ record, alert, trend_alert: trendAlert });
 }));
 
+// Okunmamış uyarılar: sürü geneli gruplar + uyarısı olan hayvanlar (içerik hariç)
+router.get('/alerts/open', handle((req, res) => {
+  res.json(openAlerts.getOverview());
+}));
+
+// Bir hayvanın okunmamış uyarıları, içerikleriyle
+router.get('/alerts/open/:cowId', handle((req, res) => {
+  res.json(openAlerts.listOpen(Number(req.params.cowId)));
+}));
+
+// Birden çok uyarıyı okundu yap: { ids: [1, 2] }
+router.post('/alerts/read', handle((req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || !ids.every(Number.isInteger)) fail(400, 'ids bir sayı listesi olmalı');
+  openAlerts.markRead(ids);
+  res.json({ ok: true });
+}));
+
 // Bir uyarının güncel halini getir (AI raporu hazır mı diye yoklamak için)
 router.get('/alerts/:id', (req, res) => {
   const alert = db.prepare('SELECT * FROM alerts WHERE id = ?').get(req.params.id);
@@ -67,12 +88,13 @@ router.get('/alerts/:id', (req, res) => {
   res.json(alert);
 });
 
-// Tüm açık uyarılar (dashboard uyarı paneli)
+// Sürüdeki hayvanların tüm uyarıları (okunmamışlar önce)
 router.get('/alerts', (req, res) => {
   const alerts = db
     .prepare(
       `SELECT a.*, c.tag_number, c.name
        FROM alerts a JOIN cows c ON c.id = a.cow_id
+       WHERE c.exit_type IS NULL
        ORDER BY a.is_read ASC, a.created_at DESC`
     )
     .all();

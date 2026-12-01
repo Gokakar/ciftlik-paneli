@@ -102,6 +102,15 @@ const SCENARIOS = [
       await sim.mustReject(409, 'PUT', '/cows/' + pregnant.id, { gender: 'male' }, 'Gebe ineği erkek yapma');
       await sim.mustReject(409, 'POST', '/cows', { tag_number: cow.tag, gender: 'female' }, 'Aynı küpe numarası');
       await sim.mustReject(400, 'POST', `/cows/${cow.id}/health`, { diagnosis: 'Test', is_antibiotic: 1 }, 'Arınma tarihi olmayan antibiyotik');
+      await sim.mustReject(400, 'POST', `/cows/${cow.id}/health`, {
+        diagnosis: 'Test', is_antibiotic: 1, milk_withdrawal_until: shift(sim.date, 5),
+      }, 'Dişide kesim arınması girilmemiş antibiyotik');
+      await sim.mustReject(400, 'POST', `/cows/${cow.id}/health`, {
+        diagnosis: 'Test', is_antibiotic: 1, meat_withdrawal_until: shift(sim.date, 5),
+      }, 'Dişide süt arınması girilmemiş antibiyotik');
+      await sim.mustReject(409, 'PUT', '/cows/' + cow.id, { status: 'heifer' }, 'Sağılan ineği düve yapma');
+      const heifer = sim.animals.find((a) => a.group === 'duve');
+      if (heifer) await sim.mustReject(400, 'POST', '/daily', { cow_id: heifer.id, record_date: sim.date, milk_liters: 10 }, 'Düveye süt kaydı');
       await sim.mustReject(409, 'POST', '/vaccinations', { cow_id: cow.id, vaccine_name: 'ŞAP', next_due_date: sim.date }, 'Aynı aşının ikinci kaydı');
       await sim.mustReject(400, 'POST', '/weights', { cow_id: cow.id, weight_kg: 5000 }, '5.000 kg tartım');
       await sim.mustReject(400, 'POST', '/weights', { cow_id: cow.id, weight_kg: 0 }, '0 kg tartım');
@@ -123,15 +132,72 @@ const SCENARIOS = [
         await sim.mustReject(400, 'POST', '/daily', { cow_id: cow.id, ...body }, label);
       }
 
-      // Geçici dişi buzağı: yetişkin işlemleri kapalı olmalı, silinince iz kalmamalı
+      // Geçici dişi buzağı: yetişkin işlemleri kapalı olmalı, hatalı aile bağı kurulamamalı
       const calf = await sim.must('POST', '/cows', {
-        tag_number: 'DENEME-1', gender: 'female', birth_date: shift(sim.date, -30), current_weight: 70,
+        tag_number: `DENEME-${sim.day}`, gender: 'female', birth_date: shift(sim.date, -30), current_weight: 70,
       });
       sim.check('Buzağıda yetişkin planı kapalı', calf.status === 'calf', `30 günlük hayvanın durumu: ${calf.status}`);
       await sim.mustReject(400, 'POST', '/daily', { cow_id: calf.id, record_date: sim.date, milk_liters: 5 }, 'Buzağıya süt kaydı');
       await sim.mustReject(400, 'POST', '/reproduction', { cow_id: calf.id, insemination_date: sim.date }, 'Buzağıya tohumlama');
-      await sim.must('DELETE', '/cows/' + calf.id);
-      await sim.verifyHistory('Deneme buzağısı silindikten sonra');
+
+      const bull = sim.byRole('boga');
+      const put = (id, body, label) => sim.mustReject(400, 'PUT', '/cows/' + id, body, label);
+      await put(cow.id, { mother_id: calf.id }, 'Buzağıyı ineğin annesi yapma');
+      await put(calf.id, { mother_id: bull.id }, 'Boğayı anne yapma');
+      await put(calf.id, { father_id: cow.id }, 'İneği baba yapma');
+      await put(cow.id, { mother_id: cow.id }, 'Hayvanı kendi annesi yapma');
+      await sim.mustReject(404, 'PUT', '/cows/' + calf.id, { father_id: 999999 }, 'Olmayan hayvanı baba yapma');
+      // Durumu bilinmeyen dişiye hiçbir rasyon hesaplanmamalı
+      const unknown = await sim.must('POST', '/cows', { tag_number: `BILINMEYEN-${sim.day}`, gender: 'female', current_weight: 800 });
+      const feed = (await sim.call('GET', '/feed/cow/' + unknown.id)).b;
+      sim.check('Doğru rasyon', unknown.status === null && feed.plan === null && feed.reason === 'no_status',
+        `Durumu seçilmemiş hayvan: ${unknown.status}, ${JSON.stringify(feed).slice(0, 120)}`);
+      const unknownGate = (await sim.call('GET', `/milking-gate/BILINMEYEN-${sim.day}`)).b;
+      sim.check('Sağım kapısı', unknownGate.action === 'DIVERT_MILK', 'Durumu seçilmemiş hayvanın sütü tanka yönlendirildi');
+      await sim.must('PUT', `/cows/${unknown.id}/exit`, { exit_type: 'sold' });
+      sim.extraLeft.push(unknown.id);
+
+      // Erkek buzağı: cinsiyeti uygun, yaşı küçük
+      await sim.must('PUT', '/cows/' + calf.id, { gender: 'male' });
+      const open = sim.animals.find((a) => a.group === 'sagmal' && !sim.activePregnancy(a) && !a.inseminations.some((i) => i.date === sim.date));
+      await sim.mustReject(400, 'POST', '/reproduction', { cow_id: open.id, insemination_date: sim.date, sire_id: calf.id }, 'Erkek buzağıyı boğa seçme');
+      await sim.must('PUT', '/cows/' + calf.id, { gender: 'female' });
+      await sim.must('PUT', '/cows/' + calf.id, { mother_id: cow.id, father_name: 'Deneme sperması' });
+      await put(cow.id, { birth_date: shift(sim.date, -60) }, 'Anneyi yavrusundan birkaç hafta büyük yapma');
+      await sim.mustReject(409, 'PUT', '/cows/' + cow.id, { gender: 'male' }, 'Yavrusu olan anneyi erkek yapma');
+      await put(cow.id + '/exit', { exit_type: 'sold', exit_date: shift(sim.date, -40) }, 'Anneyi yavrusu doğmadan önce satılmış yapma');
+      await sim.must('PUT', '/cows/' + calf.id, { mother_id: '', father_name: '' });
+
+      // Yavru yanlışlıkla kurudaki ineğe bağlanıp geri alınırsa inek kuruda kalmalı, sütü tanka gitmemeli
+      const dry = sim.animals.find((a) => a.group === 'kuru');
+      if (dry) {
+        for (const motherId of [dry.id, '']) {
+          await sim.must('PUT', '/cows/' + calf.id, { mother_id: motherId });
+          const status = (await sim.call('GET', '/cows/' + dry.id)).b.status;
+          const gate = (await sim.call('GET', '/milking-gate/' + dry.tag)).b.action;
+          sim.check('Yanlış anne seçimi', status === 'dry' && gate === 'DIVERT_MILK', `${dry.name}: ${status}, ${gate}`);
+        }
+      }
+
+      // Yanlışlıkla satıldı işaretlenip geri alınıyor, sonra öldü olarak çıkarılıyor
+      await put(calf.id + '/exit', { exit_type: 'kayip' }, 'Geçersiz ayrılma nedeni');
+      await put(calf.id + '/exit', { exit_type: 'sold', exit_date: shift(sim.date, 1) }, 'Gelecek tarihli satış');
+      await put(calf.id + '/exit', { exit_type: 'sold', exit_date: shift(sim.date, -31) }, 'Doğmadan önce satış');
+      await sim.must('PUT', `/cows/${calf.id}/exit`, { exit_type: 'sold' });
+      await sim.mustReject(409, 'PUT', `/cows/${calf.id}/exit`, { exit_type: 'dead' }, 'Ayrılmış hayvanı yeniden çıkarma');
+      const back = await sim.must('DELETE', `/cows/${calf.id}/exit`);
+      sim.check('Ayrılan hayvanın kayıtları', back.exit_type === null && back.current_weight === 70, 'Geri alınan hayvan sürüye dönmedi');
+      await sim.must('PUT', `/cows/${calf.id}/exit`, { exit_type: 'dead' });
+      sim.extraLeft.push(calf.id);
+      await sim.verifyHistory('Deneme buzağısı ayrıldıktan sonra');
+    },
+  },
+  {
+    day: 17, icon: '⛔', title: 'Arınması süren Benekli satılmak isteniyor, sistem onay istemeli',
+    async run(sim) {
+      const a = sim.byRole('ciftTedavi');
+      const res = await sim.call('PUT', `/cows/${a.id}/exit`, { exit_type: 'slaughtered' });
+      sim.check('Arınmada satış onayı', res.s === 409 && res.b.requiresConfirmation === true, `${a.name}: onay istenmedi (${res.s})`);
     },
   },
   {
@@ -189,7 +255,9 @@ const SCENARIOS = [
       const noticed = alerts.some((x) => JSON.parse(x.details).some((d) => d.metric === 'feeding_hours' && d.diff_hours < 0));
       const drop = Math.round((1 - now / a.normalFeeding) * 100);
       sim.check('Davranış uyarısı', noticed, `Hasta ${a.name} için yemlik uyarısı yok (%${drop} düşüş)`);
-      sim.check('Davranış uyarısı', alerts.every((x) => (x.ai_report || '').includes('DAVRANIŞ SAPMALARI')), 'Sapma, rapor verisinde yok');
+      sim.check('Davranış uyarısı', alerts.some((x) => x.priority === 'high') && alerts.every((x) => (x.priority === 'high'
+        ? (x.ai_report || '').includes('DAVRANIŞ SAPMALARI')
+        : x.ai_status === 'yok')), 'Önemli uyarı yok, raporda sapma yok veya takip uyarısına rapor üretilmiş');
       if (noticed) sim.event('bilgi', '🩺', `${a.name}: yemlik süresindeki %${drop} düşüşü sistem fark etti`);
     },
   },
@@ -217,10 +285,10 @@ const SCENARIOS = [
     },
   },
   {
-    day: 68, icon: '🕊️', title: 'Gebe inek Ceylan aniden öldü, kaydı siliniyor',
+    day: 68, icon: '🕊️', title: 'Gebe inek Ceylan aniden öldü, kayıtları saklanıyor',
     async run(sim) {
       const a = sim.byRole('olecek');
-      await life.remove(sim, a, { icon: '🕊️', text: `${a.name} öldü, kaydı silindi` });
+      await life.remove(sim, a, { icon: '🕊️', text: `${a.name} öldü, kayıtları saklandı` });
       await sim.verifyHistory('Ölüm kaydı sonrası');
     },
   },
@@ -271,6 +339,16 @@ const SCENARIOS = [
           `Aynı anda gönderilen ${total} istekten ${refused} tanesi ilk denemede bağlanamadı (${sim.burstReason}). ${alive ? 'Sunucu kapanmadı' : 'Sunucu kapandı'}; tekrar denemelerden sonra ${pending.length} istek ulaşamadı.`,
           'ESP32 cihazları farklı saniyelerde göndersin, yanıt alamazsa veriyi saklayıp yeniden denesin.');
       }
+      // Aynı veriler tek istekle: bozuk satırlar diğerlerini engellememeli
+      const batch = sim.animals.map((a) => [a, sim.activityFor(a)]);
+      const records = batch.map(([a, row]) => ({ earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding, record_date: sim.date }));
+      const result = await sim.must('POST', '/sensors/activity/batch', {
+        records: [{ earTag: 'YANLIS-KUPE', lying_hours: 10 }, null, ...records, { earTag: batch[0][0].tag, lying_hours: 30 }],
+      });
+      sim.check('Toplu sensör gönderimi', result.saved === batch.length && result.failed === 3 && result.results.length === batch.length + 3
+        && result.results.slice(2, -1).every((r, i) => r.ok && r.earTag === batch[i][0].tag), `kaydedilen ${result.saved}, hatalı ${result.failed}`);
+      batch.forEach(([a, row], i) => sim.checkActivity(a, sim.date, row, result.results[i + 2]));
+      await sim.mustReject(400, 'POST', '/sensors/activity/batch', { records: [] }, 'Boş toplu gönderim');
       await sim.verifyHistory('Yoğun sensör trafiği sonrası');
     },
   },

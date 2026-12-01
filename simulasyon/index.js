@@ -43,7 +43,7 @@ function readRation() {
       : db.prepare(`SELECT ${columns} FROM feed_ingredients ORDER BY sort_order`).all());
     const rows = read('lactating');
     if (rows.length) result.ration = rows;
-    for (const type of separate ? ['dry', 'fattening'] : []) {
+    for (const type of separate ? ['dry', 'heifer', 'fattening'] : []) {
       const ingredients = read(type);
       const settings = db.prepare('SELECT dm_percent FROM feed_rations WHERE ration_type = ?').get(type);
       if (ingredients.length) result.otherRations[type] = { ingredients, dm_percent: settings ? settings.dm_percent : null };
@@ -129,6 +129,9 @@ async function runLive() {
       console.error(e);
       error = e.message;
       status = 'hata';
+      // Yarım kalan çiftliğin görünümü hazırlanamaz; ekranda yalnızca hata gösterilir
+      if (sim) await sim.stop().catch((err) => console.error(err));
+      sim = null;
     }
     resetting = false;
     broadcast();

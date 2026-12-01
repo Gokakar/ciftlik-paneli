@@ -1,6 +1,7 @@
 // Sensör (ESP32 / pedometre) aktivite verisi.
 // Günlük kaydı günceller veya oluşturur; aynı günün süt ve kilo bilgisine dokunmaz.
 const db = require('../db');
+const { requireInHerd } = require('./animalStatus');
 const { evaluateActivity } = require('./milkAnalysis');
 const { today, requirePastDate } = require('../utils/dates');
 const { fail, toNumber } = require('../utils/http');
@@ -22,8 +23,9 @@ function saveActivity(body) {
   // Çevrimdışı kalan sensör geçmiş günü gönderebilsin diye tarih opsiyoneldir
   const date = requirePastDate(body.record_date || today(), 'record_date');
 
-  const cow = db.prepare('SELECT id FROM cows WHERE tag_number = ?').get(earTag);
+  const cow = db.prepare('SELECT * FROM cows WHERE tag_number = ?').get(earTag);
   if (!cow) fail(404, 'Bu küpe numarasına ait inek bulunamadı');
+  requireInHerd(cow);
 
   const find = db.prepare('SELECT * FROM daily_records WHERE cow_id = ? AND record_date = ?');
   const existing = find.get(cow.id, date);
@@ -44,4 +46,23 @@ function saveActivity(body) {
   return { created: !existing, record: find.get(cow.id, date), alert };
 }
 
-module.exports = { saveActivity };
+const MAX_BATCH = 500;
+
+/** Birçok hayvanın verisi tek istekte. Hatalı satır diğerlerini engellemez, sonuçlar gönderilen sırayla döner. */
+function saveActivityBatch(records) {
+  if (!Array.isArray(records) || !records.length || records.length > MAX_BATCH) {
+    fail(400, `records 1–${MAX_BATCH} satırlık bir liste olmalı`);
+  }
+  return records.map((row) => {
+    const body = row ?? {};
+    try {
+      const { record, alert } = saveActivity(body);
+      return { earTag: body.earTag, ok: true, record, alert };
+    } catch (err) {
+      if (!err.status) throw err;
+      return { earTag: body.earTag ?? null, ok: false, error: err.message };
+    }
+  });
+}
+
+module.exports = { saveActivity, saveActivityBatch };

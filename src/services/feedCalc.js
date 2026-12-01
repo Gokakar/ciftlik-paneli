@@ -1,18 +1,33 @@
 // Yem rasyonu hesaplama.
 // Sağmal rasyonu: inek günde canlı ağırlığının yaklaşık %2,5 – %3,5'i kadar KURU MADDE tüketmelidir.
-// Besi ve kuru dönem rasyonları ayrıdır; karışımı kullanıcı (veteriner/zooteknist önerisiyle) girer.
+// Kuru dönem, düve ve besi rasyonları ayrıdır; karışımı kullanıcı (veteriner/zooteknist önerisiyle) girer.
 // Her besinin karışımdaki payı kuru madde bazındadır; besinin kendi kuru madde oranı
 // (ör. silaj ~%32, arpa ~%89) kullanılarak tartıda konulacak yaş miktar bulunur.
 
 const db = require('../db');
+const { isDefaultRation } = require('../defaultRation');
 const { currentStatus, CALF_MESSAGE } = require('./animalStatus');
 
 const DM_MIN_PERCENT = 2.5;
 const DM_MAX_PERCENT = 3.5;
 const DM_DEFAULT_PERCENT = 3.0;
 
-const RATION_LABELS = { lactating: 'Sağmal Rasyonu', dry: 'Kuru Dönem Rasyonu', fattening: 'Besi Rasyonu' };
-const DRY_NOTE = 'Kuru dönem rasyonu veteriner hekim kontrolünde ayrıca belirlenmelidir';
+const RATION_LABELS = {
+  lactating: 'Sağmal Rasyonu',
+  dry: 'Kuru Dönem Rasyonu',
+  heifer: 'Düve Rasyonu',
+  fattening: 'Besi Rasyonu',
+};
+// Bu rasyonlarda hazır oran kullanılmaz; kuru madde oranı da girilmelidir
+const CUSTOM_ONLY = ['dry', 'heifer'];
+const NOTES = {
+  dry: 'Kuru dönem rasyonu veteriner hekim kontrolünde ayrıca belirlenmelidir',
+  heifer: 'Düve rasyonunu yaşına ve kilosuna göre veteriner hekim veya zooteknist belirlemelidir',
+};
+const DEFAULT_RATION_NOTE =
+  'Bu, uygulamanın ÖRNEK karışımıdır. Kuru ot veya saman içermez, asidoza yol açabilir. Vermeden önce rasyonunuzu veteriner veya zooteknistle belirleyin';
+const NO_STATUS_MESSAGE =
+  'Durumu seçilmediği için yem hesaplanmadı. Düzenle bölümünden Sağmal, Kuruda veya Düve seçin';
 
 /**
  * Kuru madde tüketim oranını süt verimine göre seçer:
@@ -25,16 +40,19 @@ function dmPercentFor(milkLiters) {
   return round(DM_MIN_PERCENT + ratio * (DM_MAX_PERCENT - DM_MIN_PERCENT), 1);
 }
 
-/** Bir rasyonun besinleri ve (besi/kuru dönemde) girilen kuru madde oranı */
+/** Bir rasyonun besinleri ve (sağmal dışında) girilen kuru madde oranı */
 function getRation(type) {
   const settings = db.prepare('SELECT dm_percent FROM feed_rations WHERE ration_type = ?').get(type);
+  const ingredients = db
+    .prepare('SELECT * FROM feed_ingredients WHERE ration_type = ? ORDER BY sort_order, id')
+    .all(type);
+  const isExample = type === 'lactating' && isDefaultRation(ingredients);
   return {
     type,
     label: RATION_LABELS[type],
     dm_percent: settings ? settings.dm_percent : null,
-    ingredients: db
-      .prepare('SELECT * FROM feed_ingredients WHERE ration_type = ? ORDER BY sort_order, id')
-      .all(type),
+    note: isExample ? DEFAULT_RATION_NOTE : NOTES[type] || null,
+    ingredients,
   };
 }
 
@@ -84,20 +102,23 @@ function lastMilk(cowId) {
 
 /**
  * Hayvanın durumuna uygun rasyonla günlük yem planı.
- * reason: 'calf' | 'no_weight' | 'no_ration' | null. message: kullanıcıya gösterilecek açıklama.
+ * reason: 'calf' | 'no_status' | 'no_weight' | 'no_ration' | null. message: kullanıcıya gösterilecek açıklama.
  * Karışımı girilmemiş besi rasyonunda plan yalnızca kuru madde hedefini içerir (items boştur).
  */
 function feedForCow(cow, rations = getRations()) {
   const status = currentStatus(cow);
   if (status === 'calf') return { ration_type: null, plan: null, reason: 'calf', message: CALF_MESSAGE };
 
-  const type = status || 'lactating'; // durumu seçilmemiş dişide sağmal rasyonu
-  const { ingredients, dm_percent: customPercent } = rations[type];
+  // Yanlış rasyon zararlı olabileceği için durum tahmin edilmez
+  if (!status) return { ration_type: null, plan: null, reason: 'no_status', message: NO_STATUS_MESSAGE };
+
+  const type = status;
+  const { ingredients, note, dm_percent: customPercent } = rations[type];
   const base = {
     ration_type: type,
     ration_label: RATION_LABELS[type],
     custom_dm: customPercent !== null,
-    note: type === 'dry' ? DRY_NOTE : null,
+    note,
     plan: null,
     reason: null,
     message: null,
@@ -110,12 +131,11 @@ function feedForCow(cow, rations = getRations()) {
   }
 
   const missing = ingredients.length ? {} : { reason: 'no_ration', message: `${RATION_LABELS[type]} henüz girilmedi` };
-  // Kuru dönemde hazır bir oran kullanılmaz; miktar yalnızca girilen rasyondan hesaplanır
-  if (type === 'dry' && missing.reason) return { ...base, ...missing };
+  if (CUSTOM_ONLY.includes(type) && missing.reason) return { ...base, ...missing };
   const plan = computePlan(cow.current_weight, null, ingredients, customPercent ?? DM_DEFAULT_PERCENT);
   return { ...base, plan, ...missing };
 }
 
 const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
 
-module.exports = { feedForCow, getRation, getRations, RATION_LABELS, DM_MIN_PERCENT, DM_MAX_PERCENT };
+module.exports = { feedForCow, getRation, getRations, RATION_LABELS, CUSTOM_ONLY, DM_MIN_PERCENT, DM_MAX_PERCENT };

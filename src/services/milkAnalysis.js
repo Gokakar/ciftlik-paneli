@@ -2,15 +2,17 @@
 //   milk_drop  — süt, önceki günlerin ortalamasına göre aniden düştü
 //   milk_trend — süt 30 gün içinde yavaş ama sürekli azaldı
 //   activity   — yatma veya yemlik süresi hayvanın kendi ortalamasından saptı
-// Her yeni uyarıda arka planda yapay zeka raporu üretilir.
+// priority "watch" (takip): çoğunlukla beklenen değişim veya günlük dalgalanma. Saklanır ama öne çıkarılmaz.
+// Yapay zeka raporu yalnızca önemli uyarılarda üretilir; kızgınlık ve takip uyarılarında istek gönderilmez.
 
 const db = require('../db');
 const { generateReport } = require('./aiReport');
-const { findDeviations } = require('./activityAnalysis');
+const { findDeviations, measureChanges } = require('./activityAnalysis');
+const { lastCalving } = require('./calving');
 const { withStatus } = require('./animalStatus');
 const { feedForCow } = require('./feedCalc');
-const { getActiveWithdrawal } = require('./milkWithdrawal');
-const { getStatus } = require('./reproduction');
+const { getMilkWithdrawal, getMeatWithdrawal } = require('./milkWithdrawal');
+const { getStatus, pregnancyDays, canBeInHeat } = require('./reproduction');
 const { getHistory } = require('./weights');
 const { addDays } = require('../utils/dates');
 
@@ -25,6 +27,12 @@ const TREND_THRESHOLD = 0.15;
 const TREND_MIN_STEP = 0.2; // düşüş iki adıma da yayılmalı: her biri toplam düşüşün en az %20'si
 const TREND_REPEAT_DAYS = 10; // süren düşüşte uyarı her gün tekrarlanmaz
 
+// İleri gebelikte süt doğal olarak azalır: bu oranın altındaki düşüş takip uyarısıdır
+const LATE_PREGNANCY_DAYS = 120;
+const LATE_PREGNANCY_THRESHOLD = 0.25;
+
+const HEAT_FEEDING_DROP_PERCENT = 10; // kızgınlıkta az yatmayla birlikte beklenen yemlik süresi azalması
+
 const ACTIVITY_REPEAT_DAYS = 7; // aynı yöndeki sapma için bu süre içinde yeni uyarı açılmaz
 
 const average = (values) => values.reduce((sum, v) => sum + v, 0) / values.length;
@@ -36,18 +44,28 @@ const getMilk = (cowId, date) => {
   return row ? row.milk_liters : null;
 };
 
-function createAlert(alert) {
+const needsReport = (alert) => alert.priority === 'high' && alert.cause !== 'heat';
+
+function createAlert(fields) {
+  const alert = {
+    avg_previous: null, current_milk: null, drop_percent: null, details: null, priority: 'high', cause: null, ...fields,
+  };
   const info = db
     .prepare(
-      `INSERT INTO alerts (cow_id, alert_type, record_date, avg_previous, current_milk, drop_percent, details, ai_status)
-       VALUES (@cow_id, @alert_type, @record_date, @avg_previous, @current_milk, @drop_percent, @details, 'bekliyor')`
+      `INSERT INTO alerts
+         (cow_id, alert_type, record_date, avg_previous, current_milk, drop_percent, details, priority, cause, ai_status)
+       VALUES
+         (@cow_id, @alert_type, @record_date, @avg_previous, @current_milk, @drop_percent, @details, @priority, @cause, @ai_status)`
     )
-    .run({ avg_previous: null, current_milk: null, drop_percent: null, details: null, ...alert });
+    .run({ ...alert, ai_status: needsReport(alert) ? 'bekliyor' : 'yok' });
 
   // Yapay zeka raporunu arka planda üret (kayıt isteğini bloklamadan)
-  triggerAiReport(info.lastInsertRowid);
+  if (needsReport(alert)) triggerAiReport(info.lastInsertRowid);
   return getAlert(info.lastInsertRowid);
 }
+
+// Önceki laktasyonun sütüyle karşılaştırılmasın: yalnızca son doğumdan sonraki kayıtlar kullanılır
+const lactationStart = (cowId, date) => lastCalving(cowId, date) || '';
 
 /**
  * Belirli bir inek ve gün için ani düşüş kontrolü yapar.
@@ -58,15 +76,15 @@ function evaluateMilkDrop(cowId, recordDate) {
   const current = getMilk(cowId, recordDate);
   if (current == null) return null;
 
-  // record_date'ten ÖNCEKI son LOOKBACK_DAYS kaydın ortalaması
+  // record_date'ten ÖNCEKI son LOOKBACK_DAYS kaydın ortalaması (son doğumdan bu yana)
   const prev = db
     .prepare(
       `SELECT milk_liters FROM daily_records
-       WHERE cow_id = ? AND record_date < ? AND milk_liters IS NOT NULL
+       WHERE cow_id = ? AND record_date < ? AND record_date >= ? AND milk_liters IS NOT NULL
        ORDER BY record_date DESC
        LIMIT ?`
     )
-    .all(cowId, recordDate, LOOKBACK_DAYS);
+    .all(cowId, recordDate, lactationStart(cowId, recordDate), LOOKBACK_DAYS);
 
   // Anlamlı bir karşılaştırma için en az 3 önceki kayıt olsun
   if (prev.length < 3) return null;
@@ -107,9 +125,9 @@ function evaluateMilkTrend(cowId, recordDate) {
   const rows = db
     .prepare(
       `SELECT record_date, milk_liters FROM daily_records
-       WHERE cow_id = ? AND record_date BETWEEN ? AND ? AND milk_liters IS NOT NULL`
+       WHERE cow_id = ? AND record_date BETWEEN ? AND ? AND record_date >= ? AND milk_liters IS NOT NULL`
     )
-    .all(cowId, start, recordDate);
+    .all(cowId, start, recordDate, lactationStart(cowId, recordDate));
 
   const averages = [];
   for (let i = 0; i < 3; i++) {
@@ -133,7 +151,10 @@ function evaluateMilkTrend(cowId, recordDate) {
     .get(cowId, addDays(recordDate, -TREND_REPEAT_DAYS), addDays(recordDate, TREND_REPEAT_DAYS));
   if (recent) return null;
 
+  const latePregnancy = pregnancyDays(cowId, recordDate) >= LATE_PREGNANCY_DAYS;
   return createAlert({
+    priority: latePregnancy && drop / first < LATE_PREGNANCY_THRESHOLD ? 'watch' : 'high',
+    cause: latePregnancy ? 'late_pregnancy' : null,
     cow_id: cowId,
     alert_type: 'milk_trend',
     record_date: recordDate,
@@ -150,48 +171,77 @@ function evaluateMilkTrend(cowId, recordDate) {
  */
 function evaluateActivity(cowId, date) {
   const deviations = findDeviations(cowId, date);
+  const cause = heatCause(cowId, date, deviations);
   const existing = db
     .prepare("SELECT * FROM alerts WHERE cow_id = ? AND record_date = ? AND alert_type = 'activity'")
     .get(cowId, date);
 
-  // Son günlerde zaten uyarılmış ölçüm + yön (ör. yemlik süresi azalması)
-  const keys = (list) => list.map((d) => d.metric + (d.diff_hours > 0 ? '+' : '-'));
-  const warned = new Set(
-    db
-      .prepare(
-        `SELECT details FROM alerts
-         WHERE cow_id = ? AND alert_type = 'activity' AND record_date > ? AND record_date < ?`
-      )
-      .all(cowId, addDays(date, -ACTIVITY_REPEAT_DAYS), date)
-      .flatMap((a) => keys(JSON.parse(a.details)))
-  );
+  // Son günlerde uyarılmış ölçüm + yön (ör. yemlik süresi azalması). Takip uyarısı, sonradan önemli hale gelen
+  // sapmanın bildirilmesini engellemez. Önemi yazılmamış eski kayıtlar önemli sayılır.
+  const keyOf = (d) => d.metric + (d.diff_hours > 0 ? '+' : '-');
+  const isWatch = (d) => d.priority === 'watch';
+  const recent = db
+    .prepare(
+      `SELECT details FROM alerts
+       WHERE cow_id = ? AND alert_type = 'activity' AND record_date > ? AND record_date < ?`
+    )
+    .all(cowId, addDays(date, -ACTIVITY_REPEAT_DAYS), date)
+    .flatMap((a) => JSON.parse(a.details));
+  const isRepeat = (d, list) => list.some((r) => keyOf(r) === keyOf(d) && (isWatch(d) || !isWatch(r)));
+  const fresh = deviations.filter((d) => !isRepeat(d, recent));
 
-  if (keys(deviations).every((k) => warned.has(k))) {
+  if (!fresh.length) {
     if (!existing || existing.is_read) return existing || null;
     db.prepare('DELETE FROM alerts WHERE id = ?').run(existing.id);
     return null;
   }
 
   const details = JSON.stringify(deviations);
-  if (!existing) return createAlert({ cow_id: cowId, alert_type: 'activity', record_date: date, details });
+  const priority = cause === 'heat' || fresh.some((d) => !isWatch(d)) ? 'high' : 'watch';
+  if (!existing) return createAlert({ cow_id: cowId, alert_type: 'activity', record_date: date, details, priority, cause });
 
-  if (details !== existing.details) {
-    db.prepare('UPDATE alerts SET details = ? WHERE id = ?').run(details, existing.id);
-    // Yeni bir belirti eklendiyse (ör. yatmadan sonra yemlik de saptı) uyarı yeniden açılır, rapor yenilenir
-    const before = keys(JSON.parse(existing.details));
-    if (keys(deviations).some((k) => !before.includes(k))) {
-      db.prepare("UPDATE alerts SET is_read = 0, ai_report = NULL, ai_status = 'bekliyor' WHERE id = ?").run(existing.id);
-      triggerAiReport(existing.id);
+  if (details !== existing.details || priority !== existing.priority || cause !== existing.cause) {
+    db.prepare('UPDATE alerts SET details = ?, priority = ?, cause = ? WHERE id = ?').run(details, priority, cause, existing.id);
+    // Yeni bir belirti eklendiyse veya uyarı önemli hale geldiyse yeniden açılır, rapor yenilenir
+    const before = JSON.parse(existing.details);
+    const isNew = deviations.some((d) => !isRepeat(d, before));
+    const report = needsReport({ priority, cause });
+    if (!report && existing.ai_status !== 'yok') {
+      // Takibe inen veya kızgınlık olduğu anlaşılan uyarının eski raporu geçersizdir, yenisi istenmez
+      db.prepare("UPDATE alerts SET ai_report = NULL, ai_status = 'yok' WHERE id = ?").run(existing.id);
+    }
+    if (isNew || (report && !needsReport(existing))) {
+      db.prepare('UPDATE alerts SET is_read = 0, ai_report = NULL, ai_status = ? WHERE id = ?')
+        .run(report ? 'bekliyor' : 'yok', existing.id);
+      if (report) triggerAiReport(existing.id);
     }
   }
   return getAlert(existing.id);
 }
 
+/**
+ * Kızgınlık gösterebilecek hayvanda belirgin az yatma varsa:
+ * yemlik süresi de azaldıysa "heat" (olası kızgınlık), azalmadıysa "heat_or_health" (sağlık uyarısına not eklenir).
+ */
+function heatCause(cowId, date, deviations) {
+  if (!deviations.some((d) => d.metric === 'lying_hours' && d.diff_hours < 0)) return null;
+  if (!canBeInHeat(db.prepare('SELECT * FROM cows WHERE id = ?').get(cowId), date)) return null;
+  const { feeding_hours: feeding } = measureChanges(cowId, date);
+  const eatsLess = feeding && feeding.percent !== null && feeding.percent <= -HEAT_FEEDING_DROP_PERCENT;
+  return eatsLess ? 'heat' : 'heat_or_health';
+}
+
+// Rapor hazırlığı, bekleyen istekler (ör. sensör verileri) işlendikten sonra başlar
+const triggerAiReport = (alertId) => setImmediate(writeAiReport, alertId);
+
 // AI raporunu asenkron üretir ve alerts kaydını günceller.
-function triggerAiReport(alertId) {
+function writeAiReport(alertId) {
   const alert = getAlert(alertId);
+  if (!alert || alert.ai_status !== 'bekliyor' || !needsReport(alert)) return; // bu sırada uyarı kalkmış veya takibe alınmış olabilir
   // Bu sırada uyarının ayrıntısı değiştiyse yeni rapor hazırlanıyordur; eski rapor onun üzerine yazılmaz
-  const save = db.prepare('UPDATE alerts SET ai_report = ?, ai_status = ? WHERE id = ? AND details IS ?');
+  const save = db.prepare(
+    "UPDATE alerts SET ai_report = ?, ai_status = ? WHERE id = ? AND details IS ? AND ai_status = 'bekliyor'"
+  );
 
   generateReport(buildCowContext(alert.cow_id, alert))
     .then((report) => save.run(report, 'hazir', alertId, alert.details))
@@ -235,7 +285,9 @@ function buildCowContext(cowId, alert) {
     activity: { date: measuredDate, deviations: measuredDate ? findDeviations(cowId, measuredDate) : [] },
     health,
     feed: feedForCow(cow),
-    withdrawal: getActiveWithdrawal(cowId),
+    withdrawal: cow.gender === 'male' ? null : getMilkWithdrawal(cowId),
+    meatWithdrawal: getMeatWithdrawal(cowId),
+    lastCalving: lastCalving(cowId),
     pregnancy: getStatus(cowId),
     weights: getHistory(cowId, 5).reverse(),
   };

@@ -234,7 +234,7 @@ function render() {
   document.querySelectorAll('[data-event]').forEach((b) => { b.disabled = $('play').disabled; });
 
   if (!sim) {
-    $('when').textContent = 'Sanal çiftlik hazırlanıyor…';
+    $('when').textContent = status === 'hata' ? 'Simülasyon açılamadı' : 'Sanal çiftlik hazırlanıyor…';
     banner(error, true);
     panelReady = false;
     $('panel').removeAttribute('src');
@@ -420,7 +420,7 @@ function showAnimal(id) {
     ['Durum', a.sick || GROUPS[a.group]],
     ['Yaş', ageText(a.age)],
     ...(a.gender === 'female' && a.group !== 'buzagi' ? [['Doğum sayısı', num(a.parity)]] : []),
-    ...(a.mother ? [['Annesi', a.mother]] : []),
+    ...(a.mother ? [['Annesi', a.mother], ['Babası', a.father || 'bilinmiyor']] : []),
     ['Irk', a.breed],
     ['Gerçek kilo (simülasyon)', val(a.weight, 'kg')],
     ['Sistemdeki son tartım', val(a.sysWeight, 'kg')],
@@ -479,7 +479,7 @@ async function refreshPanel(sim) {
   try {
     await w.refreshAll();
   } catch {
-    // Seçili hayvan silinmiş veya sanal sunucu o an kapalı olabilir
+    // Sanal sunucu o an kapalı olabilir
     panelReady = false;
     w.location.reload();
   } finally {

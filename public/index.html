@@ -2,97 +2,138 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Çiftlik Paneli — Süt Verimi Takibi</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#143d2b" />
+  <title>Çiftlik Paneli</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-  <style>canvas { max-width: 100%; } input[aria-invalid="true"] { border-color: #dc2626; } #alertsBox pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style>
+  <link rel="stylesheet" href="style.css" />
 </head>
-<body class="bg-slate-100 text-slate-800">
-  <header class="bg-emerald-700 text-white shadow">
-    <div class="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
-      <div class="flex items-center gap-3">
-        <span class="text-3xl">🐄</span>
-        <div>
-          <h1 class="text-xl font-bold leading-tight">Büyükbaş Çiftlik Paneli</h1>
-          <p class="text-emerald-100 text-sm" id="configLine">Yükleniyor…</p>
+<body data-view="home">
+  <div class="app">
+    <!-- Bilgisayarda sol menü -->
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">🐄</span><span>Büyükbaş<br />Çiftlik Paneli</span></div>
+      <nav aria-label="Ana menü">
+        <button data-nav="home" data-icon="home" onclick="showView('home')">Ana Sayfa <span data-badge="home" class="nav-badge" hidden></span></button>
+        <button data-nav="animals" data-icon="list" onclick="showView('animals')">Hayvanlar</button>
+        <button data-icon="tree" onclick="openFamilyTree()">Soy Ağacı</button>
+        <button id="feedBtn" data-icon="feed" onclick="openFeedRation()">Yem Rasyonu</button>
+      </nav>
+      <p class="sidebar-foot" id="configLine">Yükleniyor…</p>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="pageTitle">Ana Sayfa</h1>
+          <p id="pageDate"></p>
         </div>
-      </div>
-      <div class="flex flex-wrap justify-end gap-2">
-        <button id="notifyBtn" onclick="toggleNotifications()" class="bg-emerald-800 text-white font-semibold px-4 py-2 rounded-lg hover:bg-emerald-900"></button>
-        <button id="feedBtn" class="bg-emerald-800 text-white font-semibold px-4 py-2 rounded-lg hover:bg-emerald-900">
-          🌾 Yem Rasyonu
-        </button>
-        <button id="addCowBtn" class="bg-white text-emerald-700 font-semibold px-4 py-2 rounded-lg hover:bg-emerald-50">
-          + Yeni İnek
-        </button>
-      </div>
+        <label class="search" data-icon="search">
+          <span class="sr-only">Hayvan ara</span>
+          <input id="herdSearch" type="search" class="input" placeholder="Küpe, isim veya ırk ara" autocomplete="off"
+            oninput="onSearch(this.value)" onkeydown="onSearchKey(event)" />
+        </label>
+        <button id="notifyBtn" onclick="toggleNotifications()" class="btn btn-icon" data-icon="bell"></button>
+        <button id="addCowBtn" onclick="openAddCow()" class="btn btn-primary" data-icon="plus"><span class="hidden sm:inline">Yeni Hayvan</span><span class="sm:hidden">Ekle</span></button>
+      </header>
+
+      <main class="content">
+        <div id="loadError" hidden role="alert" class="card mb-4 text-red-700"></div>
+
+        <section id="view-home">
+          <!-- Özet kutuları ve sürü dağılımını home.js doldurur -->
+          <div id="kpis" class="kpis"></div>
+          <div class="home-grid">
+            <div class="stack">
+              <!-- Okunmamış kilo kontrolü / doğum bildirimleri (notifications.js doldurur) -->
+              <div id="noticeBox" hidden aria-live="polite"></div>
+              <!-- Hayvan başına kapalı uyarı kutuları (alerts.js doldurur) -->
+              <div id="alertPanel" hidden></div>
+              <div class="card">
+                <div class="card-head">
+                  <h2 class="section-title" data-icon="calendar">Yapılacak İşler</h2>
+                  <button onclick="openWeightPlan()" class="link-btn">Kilo planı yap</button>
+                </div>
+                <div id="tasksBox"><p class="empty">Yükleniyor…</p></div>
+              </div>
+            </div>
+
+            <div class="stack">
+              <div class="card">
+                <div class="card-head"><h2 class="section-title" data-icon="chart">Sürü Dağılımı</h2></div>
+                <div id="herdMix"><p class="empty">Yükleniyor…</p></div>
+              </div>
+              <div class="card">
+                <div class="card-head">
+                  <h2 class="section-title" data-icon="health">Gebelik Oranı</h2>
+                  <button onclick="openInsemination()" class="link-btn">+ Tohumlama</button>
+                </div>
+                <div id="reproStats"><p class="empty">Yükleniyor…</p></div>
+              </div>
+              <div class="card">
+                <div class="card-head"><h2 class="section-title" data-icon="door">Sağım Kapısı Testi</h2></div>
+                <div class="flex gap-2">
+                  <select id="gateTag" aria-label="Küpe numarası" onchange="clearGateResult()" class="input flex-1 min-w-0"></select>
+                  <button id="gateTest" onclick="testGate()" class="btn btn-primary">Test Et</button>
+                </div>
+                <div id="gateResult" class="mt-3 empty:hidden" aria-live="polite"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-animals" hidden>
+          <div class="animals">
+            <div class="herd-column">
+              <div id="herdTabs" class="segmented"></div>
+              <div id="herdFilters" class="chips" role="group" aria-label="Filtreler"></div>
+              <div id="cowList" class="herd-list"></div>
+            </div>
+            <div class="detail-column min-w-0">
+              <button onclick="showView('animals')" class="btn back-btn" data-icon="back">Hayvan listesi</button>
+              <div id="detailEmpty" class="card py-16 text-center">
+                <p class="font-semibold">Bir hayvan seçin</p>
+                <p class="empty">Bilgilerini ve kayıtlarını burada görürsünüz.</p>
+              </div>
+              <div id="detail" class="stack hidden"></div>
+            </div>
+          </div>
+        </section>
+      </main>
     </div>
-  </header>
 
-  <!-- Okunmamış kilo kontrolü / doğum bildirimleri (notifications.js doldurur) -->
-  <section id="noticeBox" hidden aria-live="polite" class="max-w-6xl mx-auto px-4 pt-6"></section>
+    <!-- Telefonda alt menü -->
+    <nav class="bottom-nav" aria-label="Alt menü">
+      <button data-nav="home" data-icon="home" onclick="showView('home')">Ana Sayfa<span data-badge="home" class="nav-badge" hidden></span></button>
+      <button data-nav="animals" data-icon="list" onclick="showView('animals')">Hayvanlar</button>
+      <button data-icon="tree" onclick="openFamilyTree()">Soy Ağacı</button>
+      <button data-icon="feed" onclick="openFeedRation()">Rasyon</button>
+    </nav>
+  </div>
 
-  <!-- Dashboard: görevler, gebelik oranı, sağım kapısı testi -->
-  <section class="max-w-6xl mx-auto px-4 pt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-    <div class="bg-white rounded-xl p-5">
-      <div class="flex items-center justify-between mb-3">
-        <h2 class="font-semibold">🔔 Yaklaşan Görevler</h2>
-        <button onclick="openWeightPlan()" class="text-emerald-700 text-sm hover:underline">⚖️ Kilo Planı</button>
-      </div>
-      <div id="tasksBox" class="max-h-64 overflow-y-auto"><p class="text-slate-400 text-sm">Yükleniyor…</p></div>
-    </div>
-
-    <div class="bg-white rounded-xl p-5">
-      <div class="flex items-center justify-between mb-3">
-        <h2 class="font-semibold">🐮 Gebelik Oranı</h2>
-        <button onclick="openInsemination()" class="text-emerald-700 text-sm hover:underline">+ Tohumlama Ekle</button>
-      </div>
-      <div id="reproStats"><p class="text-slate-400 text-sm">Yükleniyor…</p></div>
-    </div>
-
-    <div class="bg-white rounded-xl p-5">
-      <h2 class="font-semibold mb-3">🚪 Sağım Kapısı Testi</h2>
-      <div class="flex gap-2 mb-3">
-        <select id="gateTag" aria-label="Küpe numarası" onchange="clearGateResult()" class="flex-1 min-w-0 border border-slate-300 rounded-lg px-3 py-2"></select>
-        <button id="gateTest" onclick="testGate()" class="bg-emerald-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-50">Test Et</button>
-      </div>
-      <div id="gateResult" aria-live="polite"></div>
-    </div>
-  </section>
-
-  <main class="max-w-6xl mx-auto px-4 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-    <!-- Sol: inek listesi -->
-    <section class="lg:col-span-1 min-w-0">
-      <h2 class="font-semibold text-slate-600 mb-2">Sürü</h2>
-      <div id="cowList" class="space-y-2"></div>
-    </section>
-
-    <!-- Sağ: seçili inek detayı -->
-    <section class="lg:col-span-2 min-w-0">
-      <div id="detailEmpty" class="bg-white rounded-xl p-8 text-center text-slate-400 border border-dashed">
-        Detayları görmek için soldan bir inek seçin.
-      </div>
-      <div id="detail" class="hidden space-y-6"></div>
-    </section>
-  </main>
-
-  <!-- Genel modal -->
-  <div id="modal" class="hidden fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
-    <div id="modalBox" class="bg-white rounded-xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto">
-      <div class="flex justify-between items-center mb-4">
-        <h3 id="modalTitle" class="font-bold text-lg"></h3>
-        <button onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">&times;</button>
+  <!-- Genel pencere -->
+  <div id="modal" class="modal hidden">
+    <div id="modalBox" class="modal-box max-w-md" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <div class="modal-head">
+        <h3 id="modalTitle"></h3>
+        <button onclick="closeModal()" class="btn btn-icon" aria-label="Kapat" data-icon="close"></button>
       </div>
       <div id="formError" hidden role="alert" class="bg-red-50 border border-red-300 text-red-800 rounded-lg px-3 py-2 text-sm mb-3"></div>
       <div id="modalBody"></div>
     </div>
   </div>
+  <div id="toast" class="toast" role="status" hidden></div>
 
+  <script src="ui.js"></script>
+  <script src="home.js"></script>
   <script src="herd.js"></script>
   <script src="weights.js"></script>
   <script src="male.js"></script>
+  <script src="family.js"></script>
+  <script src="alerts.js"></script>
   <script src="notifications.js"></script>
   <script src="app.js"></script>
 </body>

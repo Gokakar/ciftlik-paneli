@@ -26,7 +26,7 @@ function getUpcomingTasks() {
     .prepare(
       `SELECT r.cow_id, r.expected_calving_date AS due, c.tag_number, c.name
        FROM reproduction_records r JOIN cows c ON c.id = r.cow_id
-       WHERE r.is_pregnant = 1 AND r.actual_calving_date IS NULL`
+       WHERE r.is_pregnant = 1 AND r.actual_calving_date IS NULL AND c.exit_type IS NULL`
     )
     .all();
   for (const p of pregnancies) {
@@ -46,7 +46,7 @@ function getUpcomingTasks() {
     .prepare(
       `SELECT v.cow_id, v.vaccine_name, v.next_due_date AS due, c.tag_number, c.name
        FROM vaccinations v JOIN cows c ON c.id = v.cow_id
-       WHERE v.next_due_date IS NOT NULL`
+       WHERE v.next_due_date IS NOT NULL AND c.exit_type IS NULL`
     )
     .all();
   for (const v of vaccines) {
@@ -57,7 +57,8 @@ function getUpcomingTasks() {
   const weighings = db
     .prepare(
       `SELECT w.cow_id, w.next_date AS due, c.tag_number, c.name
-       FROM weight_plans w JOIN cows c ON c.id = w.cow_id`
+       FROM weight_plans w JOIN cows c ON c.id = w.cow_id
+       WHERE c.exit_type IS NULL`
     )
     .all();
   for (const w of weighings) {

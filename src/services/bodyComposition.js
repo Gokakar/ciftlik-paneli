@@ -25,7 +25,8 @@ function parsePercent(value, label) {
   return n;
 }
 
-// Aynı güne ikinci giriş ilkini düzeltir
+// Aynı güne ikinci giriş ilkini düzeltir.
+// Sürüden ayrılan hayvana da girilebilir: karkas ölçümü kesimden sonra yapılır.
 function saveMeasurement(body) {
   const cow = db.prepare('SELECT id, gender FROM cows WHERE id = ?').get(Number(body.cow_id));
   if (!cow) fail(404, 'Hayvan bulunamadı');

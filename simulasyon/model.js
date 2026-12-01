@@ -152,7 +152,14 @@ const heatIndex = (temp, humidity) => {
 // Tohumlamadan önceki 21 günün ortalama THI değerine göre tutma çarpanı [yönü K4; İç Anadolu için etkisi daha düşük, V]
 const heatFertility = (averageIndex) => clamp(1 - 0.05 * (averageIndex - 66), 0.4, 1);
 
+// Sistemin beklenen doğum hesabında kullanması gereken süre (defter için ayrıca yazıldı)
+const EXPECTED_GESTATION = {
+  'Holstein (Siyah Alaca)': 279, Jersey: 280,
+  'Simental (Fleckvieh / Sarı Alaca)': 287, 'Brown Swiss (Montofon / İsviçre Esmeri)': 287,
+};
+
 module.exports = {
+  EXPECTED_GESTATION,
   REPRO, BREEDS, GESTATION_SD, DISEASES, HERD_RULES, NOISE,
   normal, clamp, between, growthFraction, bodyCondition, conceptus, lactationCurve, pregnancyMilk,
   seasonalClimate, heatIndex, heatFertility,

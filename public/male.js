@@ -2,6 +2,7 @@
 // Yardımcılar app.js ve herd.js'te tanımlıdır.
 
 const WEIGHT_COLOR = '#2a78d6';
+const MILK_COLOR = '#1f7a4d';
 const COMPOSITION_PARTS = [
   ['meat_percent', 'Et', '#e34948'],
   ['fat_percent', 'Yağ', '#eda100'],
@@ -20,7 +21,7 @@ function gainTiles(gain) {
     <div class="rounded-lg p-3 ${g.daily_kg < 0 ? 'bg-red-50 text-red-700' : 'bg-sky-50 text-sky-800'}">
       <div class="text-xs">${title}</div>
       <div class="text-lg font-bold">${g.daily_kg > 0 ? '+' : ''}${g.daily_kg} kg/gün</div>
-      <div class="text-xs">${g.days} günde ${g.kg > 0 ? '+' : ''}${g.kg} kg (${g.from} – ${g.to})</div>
+      <div class="text-xs">${g.days} günde ${g.kg > 0 ? '+' : ''}${g.kg} kg (${trDate(g.from)} – ${trDate(g.to)})</div>
     </div>`;
   return `
     <p class="text-sm font-semibold mb-2">Canlı ağırlık artışı</p>
@@ -40,19 +41,19 @@ function weightChartSection(cow) {
   if (list.length > 1) {
     const days = (Date.parse(last.weighed_date) - Date.parse(first.weighed_date)) / 86400000;
     const gain = Math.round(((last.weight_kg - first.weight_kg) / days) * 100) / 100;
-    summary = `Günlük ortalama değişim: <b>${gain > 0 ? '+' : ''}${gain} kg</b> (${first.weighed_date} – ${last.weighed_date})`;
+    summary = `Günlük ortalama değişim: <b>${gain > 0 ? '+' : ''}${gain} kg</b> (${trDate(first.weighed_date)} – ${trDate(last.weighed_date)})`;
   } else if (last) {
     summary = 'Günlük değişimin hesaplanması için en az iki tartım gerekir.';
   }
   return `
-    <div class="bg-white rounded-xl p-5">
+    <div class="card">
       <div class="flex items-baseline justify-between gap-2 mb-1">
-        <h3 class="font-semibold">Kilo Gelişimi (kg)</h3>
+        ${sectionTitle('chart', 'Kilo Gelişimi (kg)')}
         ${last ? `<b class="text-lg">${last.weight_kg} kg</b>` : ''}
       </div>
       ${last ? `<p class="text-sm text-slate-600 mb-3">${summary}</p>
-        <canvas id="trendChart" height="110" role="img" aria-label="Kilo grafiği. Değerler Kilo Kontrolü bölümünde listelenir."></canvas>`
-      : '<p class="text-slate-400 text-sm">Henüz kilo kaydı yok. "+ Kilo Gir" ile ilk tartımı ekleyin.</p>'}
+        <div class="chart-box"><canvas id="trendChart" role="img" aria-label="Kilo grafiği. Değerler Kilo sekmesinde listelenir."></canvas></div>`
+      : `<p class="empty">Henüz kilo kaydı yok.${cow.exit_type ? '' : ' "Kilo gir" ile ilk tartımı ekleyin.'}</p>`}
     </div>`;
 }
 
@@ -74,10 +75,17 @@ const crosshairPlugin = {
   },
 };
 
-// Tartımlar düzensiz aralıklı olabildiği için yatay eksen gerçek zamana göre ölçeklenir
-function weightChartConfig(history) {
+const weightChartConfig = (history) => timeChartConfig({
+  points: [...history].reverse().map((w) => ({ x: Date.parse(w.weighed_date), y: w.weight_kg })),
+  label: 'Kilo',
+  unit: 'kg',
+  color: WEIGHT_COLOR,
+});
+
+// Süt ve kilo grafiği. Kayıtlar düzensiz aralıklı olabildiği için yatay eksen gerçek zamana göre ölçeklenir
+function timeChartConfig({ points, label, unit, color }) {
   const day = 86400000;
-  const points = [...history].reverse().map((w) => ({ x: Date.parse(w.weighed_date), y: w.weight_kg }));
+  const many = points.length > 20; // çok kayıtta noktalar yalnızca üzerine gelince görünür
   const dateText = (ms) => new Date(ms).toLocaleDateString('tr-TR', { timeZone: 'UTC', day: 'numeric', month: 'short', year: '2-digit' });
   const min = points[0].x;
   const max = points[points.length - 1].x;
@@ -87,24 +95,27 @@ function weightChartConfig(history) {
     type: 'line',
     data: {
       datasets: [{
-        label: 'Kilo',
+        label,
         data: points,
-        borderColor: WEIGHT_COLOR,
-        backgroundColor: WEIGHT_COLOR + '1a',
+        borderColor: color,
+        backgroundColor: color + '1a',
         borderWidth: 2,
         borderCapStyle: 'round',
         borderJoinStyle: 'round',
         fill: true,
-        pointRadius: 5,
+        pointRadius: many ? 0 : 5,
         pointHoverRadius: 6,
         pointHitRadius: 14,
-        pointBackgroundColor: WEIGHT_COLOR,
+        pointBackgroundColor: color,
+        pointHoverBackgroundColor: color,
+        pointHoverBorderColor: '#ffffff',
         pointBorderColor: '#ffffff',
         pointBorderWidth: 2,
       }],
     },
     options: {
       responsive: true,
+      maintainAspectRatio: false,
       animation: false,
       clip: false,
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
@@ -113,7 +124,7 @@ function weightChartConfig(history) {
         tooltip: {
           displayColors: false,
           callbacks: {
-            title: (items) => `${items[0].parsed.y} kg`,
+            title: (items) => `${items[0].parsed.y} ${unit}`,
             label: (item) => dateText(item.parsed.x),
           },
         },
@@ -136,20 +147,20 @@ function weightChartConfig(history) {
 // ---- Et / yağ oranı ----
 function compositionSection(cow) {
   const [last, ...older] = cow.body_compositions;
-  const addButton = `<button onclick="openComposition(${cow.id})" class="text-emerald-700 text-sm hover:underline">+ Ölçüm Ekle</button>`;
+  const addButton = `<button onclick="openComposition(${cow.id})" class="link-btn">+ Ölçüm Ekle</button>`;
   const header = `
-    <div class="flex items-center justify-between mb-3">
-      <h3 class="font-semibold">🥩 Et / Yağ Oranı</h3>${addButton}
+    <div class="card-head">
+      ${sectionTitle('chart', 'Et / Yağ Oranı')}${addButton}
     </div>`;
   if (!last) {
-    return `<div class="bg-white rounded-xl p-5">${header}
-      <p class="text-slate-500 text-sm">Henüz ölçüm yok. Bu oran yalnızca kiloya bakılarak bilinemez. Ultrason, karkas veya uzman değerlendirmesinden gelen yüzdeleri girin.</p>
+    return `<div class="card">${header}
+      <p class="empty">Henüz ölçüm yok. Bu oran yalnızca kiloya bakılarak bilinemez. Ultrason, karkas veya uzman değerlendirmesinden gelen yüzdeleri girin.</p>
     </div>`;
   }
   const parts = COMPOSITION_PARTS.filter(([key]) => last[key] > 0);
   const label = parts.map(([key, name]) => `${name} %${last[key]}`).join(', ');
   return `
-    <div class="bg-white rounded-xl p-5">${header}
+    <div class="card">${header}
       <p class="mb-3"><b class="text-2xl">${last.meat_fat_ratio} : 1</b> <span class="text-sm text-slate-600">et / yağ (1 birim yağa ${last.meat_fat_ratio} birim et)</span></p>
       <div class="flex gap-0.5 h-2 mb-3" role="img" aria-label="${label}">
         ${parts.map(([key, name, color], i) => `<span title="${name} %${last[key]}" class="${i === 0 ? 'rounded-l-full' : ''} ${i === parts.length - 1 ? 'rounded-r-full' : ''}" style="flex:${last[key]} 1 0;background:${color}"></span>`).join('')}
@@ -157,10 +168,10 @@ function compositionSection(cow) {
       <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm mb-2">
         ${parts.map(([key, name, color]) => `<span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${color}"></span>${name} <b>%${last[key]}</b></span>`).join('')}
       </div>
-      <p class="text-xs text-slate-500">${METHOD_LABELS[last.method]} · ${last.measured_date}. Kemik ve diğer, kalan paydır.</p>
+      <p class="text-xs text-slate-500">${METHOD_LABELS[last.method]} · ${trDate(last.measured_date)}. Kemik ve diğer, kalan paydır.</p>
       ${older.length ? `<div class="mt-3 max-h-40 overflow-y-auto">${older.map((m) => `
         <div class="border-t py-1.5 text-sm flex flex-wrap justify-between gap-2">
-          <span>${m.measured_date} · ${METHOD_LABELS[m.method]}</span>
+          <span>${trDate(m.measured_date)} · ${METHOD_LABELS[m.method]}</span>
           <span>Et %${m.meat_percent} · Yağ %${m.fat_percent} · <b>${m.meat_fat_ratio} : 1</b></span>
         </div>`).join('')}</div>` : ''}
     </div>`;

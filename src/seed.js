@@ -8,7 +8,9 @@ const { evaluateMilkDrop, evaluateMilkTrend, evaluateActivity } = require('./ser
 const { createInsemination } = require('./services/reproduction');
 const { createVaccination } = require('./services/vaccinations');
 const { recordWeight, savePlan } = require('./services/weights');
+const { recordExit } = require('./services/herdExit');
 const { saveMeasurement } = require('./services/bodyComposition');
+const { gestationDays } = require('./breeds');
 const { today, addDays } = require('./utils/dates');
 
 const NOTE = 'Örnek kayıt';
@@ -17,13 +19,14 @@ const now = today();
 function addCow(tag, name, breed, weight, options = {}) {
   const { health = 'saglikli', gender = 'female', status = 'lactating', ageDays = null } = options;
   const birthDate = ageDays === null ? null : addDays(now, -ageDays);
-  db.prepare('DELETE FROM cows WHERE tag_number = ? AND notes = ?').run(tag, NOTE);
+  const { motherId = null, fatherId = null, fatherName = null } = options;
   return db
     .prepare(
-      `INSERT INTO cows (tag_number, name, breed, gender, birth_date, status, current_weight, health_status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO cows (tag_number, name, breed, gender, birth_date, status, current_weight, health_status, notes,
+                         mother_id, father_id, father_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(tag, name, breed, gender, birthDate, status, weight, health, NOTE).lastInsertRowid;
+    .run(tag, name, breed, gender, birthDate, status, weight, health, NOTE, motherId, fatherId, fatherName).lastInsertRowid;
 }
 
 // Son N günün kayıtları (dizilerin son elemanı bugündür)
@@ -37,16 +40,27 @@ function addDailyRecords(cowId, milk, lying, feeding) {
   });
 }
 
-function addHealthEvent(cowId, daysAgo, diagnosis, treatment, withdrawalUntil = null) {
+// Beklenen doğuma verilen gün kalacak biçimde tohumlama tarihi
+const inseminatedFor = (breed, daysToCalving) => addDays(now, daysToCalving - gestationDays(breed));
+
+function addHealthEvent(cowId, daysAgo, diagnosis, treatment, milkUntil = null, meatUntil = null) {
   db.prepare(
     `INSERT INTO health_events
-       (cow_id, event_date, diagnosis, treatment, is_resolved, is_antibiotic, milk_withdrawal_until)
-     VALUES (?, ?, ?, ?, 0, ?, ?)`
-  ).run(cowId, addDays(now, -daysAgo), diagnosis, treatment, withdrawalUntil ? 1 : 0, withdrawalUntil);
+       (cow_id, event_date, diagnosis, treatment, is_resolved, is_antibiotic, milk_withdrawal_until, meat_withdrawal_until)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?)`
+  ).run(cowId, addDays(now, -daysAgo), diagnosis, treatment, milkUntil ? 1 : 0, milkUntil, meatUntil);
 }
 
 // Hepsi birlikte eklenir; bir adım hata verirse hiçbir değişiklik kalmaz
 const { sarikiz, menekse, zeytin } = db.transaction(() => {
+  // Örnek hayvanlar birbirinin anne-babası olabildiği için tek komutla silinir.
+  try {
+    db.prepare('DELETE FROM cows WHERE notes = ?').run(NOTE);
+  } catch (err) {
+    if (err.code !== 'SQLITE_CONSTRAINT_FOREIGNKEY') throw err;
+    throw new Error('Bir örnek hayvan, kendi hayvanınızın annesi, babası veya boğası olarak seçilmiş. Önce bu seçimi kaldırın; hiçbir kayıt değişmedi.');
+  }
+
   // 1) Süt düşüşü: son gün süt ve yemlik süresi azalıyor, yatma süresi artıyor
   const sarikiz = addCow('TR-0421', 'Sarıkız', 'Holstein (Siyah Alaca)', 620);
   addHealthEvent(sarikiz, 2, 'Hafif topallık gözlemlendi', 'İzleniyor');
@@ -60,13 +74,14 @@ const { sarikiz, menekse, zeytin } = db.transaction(() => {
 
   // 2) Antibiyotik arınması 3 gün sonra bitiyor: sağım kapısı sütü ayırmalı
   const benekli = addCow('TR-0422', 'Benekli', 'Jersey', 450, { health: 'tedavi' });
-  addHealthEvent(benekli, 2, 'Mastitis', 'Meme içi antibiyotik', addDays(now, 3));
+  addHealthEvent(benekli, 2, 'Mastitis', 'Meme içi antibiyotik', addDays(now, 3), addDays(now, 10));
   addDailyRecords(benekli, [20, 19.5, 19, 18.5], [12.2, 12.6, 12.9, 12.7], [4.2, 3.9, 3.8, 4]);
 
-  // 3) Doğuma 58 gün (280 - 222); ilk deneme tutmadı, ikincisi gebelikle sonuçlandı
+  // 3) Doğuma 58 gün; ilk deneme tutmadı, ikincisi gebelikle sonuçlandı
   const papatya = addCow('TR-0423', 'Papatya', 'Simental (Fleckvieh / Sarı Alaca)', 680);
-  createInsemination({ cow_id: papatya, insemination_date: addDays(now, -243), is_pregnant: 0 });
-  createInsemination({ cow_id: papatya, insemination_date: addDays(now, -222), is_pregnant: 1 });
+  const papatyaDate = inseminatedFor('Simental (Fleckvieh / Sarı Alaca)', 58);
+  createInsemination({ cow_id: papatya, insemination_date: addDays(papatyaDate, -21), is_pregnant: 0 });
+  createInsemination({ cow_id: papatya, insemination_date: papatyaDate, is_pregnant: 1 });
   addDailyRecords(papatya, [13, 12.8, 12.5, 12.4], [12.8, 13, 13.1, 13.2], [4.4, 4.3, 4.4, 4.2]);
 
   // 4) Şap aşısına 3 gün
@@ -79,9 +94,9 @@ const { sarikiz, menekse, zeytin } = db.transaction(() => {
   });
   addDailyRecords(boncuk, [24, 24.5, 24.2, 24.4], [11.9, 12.1, 11.8, 12], [4.7, 4.8, 4.6, 4.7]);
 
-  // 5) Doğum yarın (280 - 279), kuruda
+  // 5) Doğum yarın, kuruda
   const kinali = addCow('TR-0425', 'Kınalı', 'Montbéliarde', 700, { status: 'dry' });
-  createInsemination({ cow_id: kinali, insemination_date: addDays(now, -279), is_pregnant: 1 });
+  createInsemination({ cow_id: kinali, insemination_date: inseminatedFor('Montbéliarde', 1), is_pregnant: 1 });
 
   // 6) Kilo kontrolleri (30 günde bir): Sarıkız bugün, Boncuk 5 gün sonra
   recordWeight({ cow_id: sarikiz, weight_kg: 628, weighed_date: addDays(now, -60) });
@@ -102,14 +117,26 @@ const { sarikiz, menekse, zeytin } = db.transaction(() => {
   saveMeasurement({ cow_id: karabas, measured_date: addDays(now, -80), meat_percent: 66, fat_percent: 15, method: 'uzman' });
   saveMeasurement({ cow_id: karabas, measured_date: addDays(now, -5), meat_percent: 64, fat_percent: 18, method: 'uzman' });
 
+  // Soy ağacı: Çiçek 20 gün önce satıldı, kayıtları ve yavruları (Papatya, Minik) görünmeye devam eder
+  const cicek = addCow('TR-0431', 'Çiçek', 'Simental (Fleckvieh / Sarı Alaca)', 690, { ageDays: 2600 });
+  addHealthEvent(cicek, 200, 'Tırnak bakımı', 'Tırnak kesimi');
+  recordWeight({ cow_id: cicek, weight_kg: 690, weighed_date: addDays(now, -30) });
+  db.prepare('UPDATE cows SET mother_id = ?, birth_date = ? WHERE id = ?').run(cicek, addDays(now, -1500), papatya);
+  recordExit(cicek, { exit_type: 'sold', exit_date: addDays(now, -20), exit_note: 'Örnek satış' });
+
   // 8) Buzağı (60 günlük): yetişkin yem, süt ve tohumlama planı kapalı
-  const minik = addCow('TR-0427', 'Minik', 'Simental (Fleckvieh / Sarı Alaca)', 85, { status: 'calf', ageDays: 60 });
+  const minik = addCow('TR-0427', 'Minik', 'Simental (Fleckvieh / Sarı Alaca)', 85, {
+    status: 'calf',
+    ageDays: 60,
+    motherId: cicek,
+    fatherName: 'Sperma SIM-2201',
+  });
   recordWeight({ cow_id: minik, weight_kg: 72, weighed_date: addDays(now, -15) });
   recordWeight({ cow_id: minik, weight_kg: 82, weighed_date: addDays(now, -1) });
 
   // 9) Kuruda inek (doğuma 40 gün): günlük süt girişi kapalı, kuru dönem rasyonu
   const duru = addCow('TR-0428', 'Duru', 'Holstein (Siyah Alaca)', 660, { status: 'dry' });
-  createInsemination({ cow_id: duru, insemination_date: addDays(now, -240), is_pregnant: 1 });
+  createInsemination({ cow_id: duru, insemination_date: inseminatedFor('Holstein (Siyah Alaca)', 40), is_pregnant: 1 });
 
   // 10) 30 günde 27 litreden 20 litreye kademeli düşüş: günlük fark %15'e ulaşmaz, 30 günlük uyarı çıkar
   const menekse = addCow('TR-0429', 'Menekşe', 'Holstein (Siyah Alaca)', 640);
@@ -150,6 +177,7 @@ console.log('   TR-0427 Minik    — buzağı (60 günlük), yetişkin planı ka
 console.log('   TR-0428 Duru     — kuruda, süt girişi kapalı');
 console.log('   TR-0429 Menekşe  — 30 günlük kademeli süt düşüşü');
 console.log('   TR-0430 Zeytin   — yatma süresi ortalamasından saptı');
+console.log('   TR-0431 Çiçek    — 20 gün önce satıldı, yavruları: Papatya ve Minik');
 console.log(drop ? `⚠  Ani düşüş uyarısı: %${drop.drop_percent}` : '❌ Ani düşüş uyarısı oluşmadı');
 console.log(trend ? `⚠  30 günlük düşüş uyarısı: %${trend.drop_percent}` : '❌ 30 günlük düşüş uyarısı oluşmadı');
 console.log(activity ? '⚠  Davranış uyarısı oluştu (yatma süresi)' : '❌ Davranış uyarısı oluşmadı');

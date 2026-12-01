@@ -41,16 +41,22 @@ async function checkNotifications() {
 
 function renderNotices(list) {
   currentNotices = list;
+  HOME.notices = list.length;
+  renderHome();
   const box = document.getElementById('noticeBox');
   box.hidden = !list.length;
-  box.innerHTML = list.length ? `
-    <div class="bg-amber-50 border border-amber-300 rounded-xl p-4">
-      <div class="flex items-center justify-between mb-2">
-        <h2 class="font-semibold text-amber-900">🔔 Bildirimler (${list.length})</h2>
-        ${list.length > 1 ? '<button onclick="readNotices()" class="text-sm text-amber-800 hover:underline">Tümünü okundu yap</button>' : ''}
-      </div>
+  // En yakın bildirim kutu kapalıyken de görünür
+  const summary = list.length
+    ? `<b class="text-base">🔔 Bildirimler</b> <span class="tag tag-amber">${list.length}</span>
+       <span class="text-slate-700">${daysText(list[0])}: ${cowLabel(list[0])}</span>`
+    : '';
+  box.innerHTML = list.length ? collapsible('bildirimler', summary, {
+    large: 'Bildirimleri kapat',
+    cls: 'bg-amber-50 border-amber-300',
+    body: `
       <div class="max-h-60 overflow-y-auto">${list.map(noticeRow).join('')}</div>
-    </div>` : '';
+      ${list.length > 1 ? '<button onclick="readNotices()" class="link-btn mt-2">✓ Tümünü okundu yap</button>' : ''}`,
+  }) : '';
   showDesktopNotifications(list);
 }
 
@@ -58,10 +64,10 @@ function noticeRow(n, i) {
   return `
     <div class="border-t border-amber-200 py-2 text-sm flex items-center justify-between gap-3">
       <button onclick="selectCow(${n.cow_id})" class="text-left hover:underline">
-        ${TASK_STYLES[n.type][0]} <b class="${n.stage === 0 ? 'text-red-700' : ''}">${daysText(n)}</b> — ${cowLabel(n)}
-        <span class="text-slate-500">(${n.due_date})</span>
+        <b class="${n.stage === 0 ? 'text-red-700' : ''}">${daysText(n)}</b> — ${cowLabel(n)}
+        <span class="text-slate-600">(${trDate(n.due_date)})</span>
       </button>
-      <button onclick="readNotices(${i})" class="text-amber-800 hover:underline whitespace-nowrap">Okundu</button>
+      <button onclick="readNotices(${i})" class="link-btn whitespace-nowrap">Okundu</button>
     </div>`;
 }
 
@@ -81,8 +87,8 @@ function showDesktopNotifications(list) {
   for (const n of list) {
     if (shownKeys.has(n.key)) continue;
     try {
-      const note = new Notification(`${TASK_STYLES[n.type][0]} ${daysText(n)}`, {
-        body: `${n.tag_number}${n.name ? ' · ' + n.name : ''} — ${n.message} (${n.due_date})`,
+      const note = new Notification(daysText(n), {
+        body: `${n.tag_number}${n.name ? ' · ' + n.name : ''} — ${n.message} (${trDate(n.due_date)})`,
         tag: n.key, // panel iki sekmede açıksa aynı bildirim üst üste binmez
         requireInteraction: n.stage === 0, // o günkü bildirim, kapatılana kadar ekranda kalsın
       });
@@ -98,7 +104,10 @@ function showDesktopNotifications(list) {
 
 function updateNotifyButton() {
   const on = notifySupported() && Notification.permission === 'granted';
-  document.getElementById('notifyBtn').textContent = on ? '🔔 Bildirimler Açık' : '🔕 Bildirimleri Aç';
+  const button = document.getElementById('notifyBtn');
+  button.classList.toggle('btn-on', on);
+  button.title = on ? 'Masaüstü bildirimleri açık' : 'Masaüstü bildirimlerini aç';
+  button.setAttribute('aria-label', button.title);
 }
 
 async function toggleNotifications() {

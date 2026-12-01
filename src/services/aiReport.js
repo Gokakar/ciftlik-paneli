@@ -21,7 +21,7 @@ sorusunu yanıtlamak. Kısa, net ve çiftçinin anlayacağı sade bir Türkçe k
 "DAVRANIŞ SAPMALARI" bölümü varsa raporda mutlaka değerlendir. Yatma ve yemlik sürelerini öncelikle hayvanın kendi
 önceki günleriyle karşılaştır. Genel referans olarak yetişkin süt ineği günde yaklaşık 10–14 saat yatar, 3–5 saat
 yemlikte kalır; bunu buzağı ve besi hayvanı için kullanma. Bu değişimleri, gebelik dönemini (doğuma yaklaşınca
-süt doğal olarak azalır), laktasyonun ilerlemesini ve devam eden tedaviyi birlikte değerlendir. "-" ölçüm yok demektir, sıfır değildir.
+süt doğal olarak azalır), yakın zamandaki doğumu, laktasyonun ilerlemesini ve devam eden tedaviyi birlikte değerlendir. "-" ölçüm yok demektir, sıfır değildir.
 
 Yanıtını şu Markdown yapısında ver:
 ## Olası Nedenler
@@ -38,7 +38,7 @@ Uydurma veri ekleme; yalnızca verilen bilgilere dayan.`;
 
 /**
  * @param {{alert: object, cow: object, records: object[], activity: object, health: object[], feed: object,
- *          withdrawal: object|null, pregnancy: object, weights: object[]}} context
+ *          withdrawal: object|null, meatWithdrawal: object|null, lastCalving: string|null, pregnancy: object, weights: object[]}} context
  * @returns {Promise<string>} Markdown formatında analiz raporu
  */
 async function generateReport(context) {
@@ -66,11 +66,11 @@ async function generateReport(context) {
   return textBlock ? textBlock.text : 'Rapor içeriği alınamadı.';
 }
 
-const STATUS_LABELS = { lactating: 'Sağmal', dry: 'Kuruda', calf: 'Buzağı', fattening: 'Besi' };
+const STATUS_LABELS = { lactating: 'Sağmal', dry: 'Kuruda', heifer: 'Düve', calf: 'Buzağı', fattening: 'Besi' };
 const METRIC_LABELS = { lying_hours: 'Yatma süresi', feeding_hours: 'Yemlikte geçirilen süre' };
 
 function alertText(a) {
-  if (a.alert_type === 'activity') return `${a.record_date}: yatma veya yemlik süresinde belirgin sapma`;
+  if (a.alert_type === 'activity') return `${a.record_date}: yatma veya yemlik süresinde belirgin sapma${a.cause === 'heat_or_health' ? ' (hayvan kızgınlıkta da olabilir)' : ''}`;
   if (a.alert_type === 'milk_trend') {
     return `Uzun vadeli (30 günlük) verim düşüşü, ${a.record_date} tarihine kadar: ilk 10 gün ort. ${a.avg_previous} L, son 10 gün ort. ${a.current_milk} L (%${a.drop_percent} düşüş)`;
   }
@@ -78,7 +78,7 @@ function alertText(a) {
 }
 
 // Hayvanın bağlamını okunabilir bir metne çevirir.
-function buildPrompt({ alert, cow, records, activity, health, feed, withdrawal, pregnancy, weights }) {
+function buildPrompt({ alert, cow, records, activity, health, feed, withdrawal, meatWithdrawal, lastCalving, pregnancy, weights }) {
   const lines = [];
   lines.push(`UYARI NEDENİ\n- ${alertText(alert)}`);
   lines.push(`\nHAYVAN PROFİLİ`);
@@ -89,16 +89,12 @@ function buildPrompt({ alert, cow, records, activity, health, feed, withdrawal, 
   if (cow.breed) lines.push(`- Irk: ${cow.breed}`);
   if (cow.current_weight) lines.push(`- Güncel Kilo: ${cow.current_weight} kg`);
   lines.push(`- Güncel Sağlık Durumu: ${cow.health_status}`);
-  if (cow.gender !== 'male') lines.push(`- Gebelik Durumu: ${pregnancyText(pregnancy)}`);
-  lines.push(
-    `- Aktif Antibiyotik / ${cow.gender === 'male' ? 'Kesim' : 'Süt'} Arınması: ${
-      withdrawal
-        ? `VAR, ${withdrawal.until} tarihine kadar (${withdrawal.diagnosis}${
-            withdrawal.treatment ? ', ' + withdrawal.treatment : ''
-          })`
-        : 'Yok'
-    }`
-  );
+  if (cow.gender !== 'male') {
+    lines.push(`- Gebelik Durumu: ${pregnancyText(pregnancy)}`);
+    if (lastCalving) lines.push(`- Son Doğum: ${lastCalving}`);
+    lines.push(`- Aktif Antibiyotik / Süt Arınması: ${withdrawalText(withdrawal)}`);
+  }
+  lines.push(`- Aktif Antibiyotik / Kesim Arınması: ${withdrawalText(meatWithdrawal)}`);
 
   if (activity.deviations.length) {
     lines.push(`\nDAVRANIŞ SAPMALARI (${activity.date}, hayvanın kendi önceki 14 günlük ortalamasına göre):`);
@@ -142,7 +138,7 @@ function buildPrompt({ alert, cow, records, activity, health, feed, withdrawal, 
       lines.push(
         `- ${h.event_date}: ${h.diagnosis}${h.treatment ? ' | Tedavi: ' + h.treatment : ''} | ${
           h.is_resolved ? 'İyileşti' : 'Devam ediyor'
-        }${h.is_antibiotic ? ' | Antibiyotik, arınma bitişi: ' + fmt(h.milk_withdrawal_until || h.meat_withdrawal_until) : ''}`
+        }${h.is_antibiotic ? ' | Antibiyotik, arınma bitişi: süt ' + fmt(h.milk_withdrawal_until) + ', kesim ' + fmt(h.meat_withdrawal_until) : ''}`
       );
     }
   } else {
@@ -150,6 +146,10 @@ function buildPrompt({ alert, cow, records, activity, health, feed, withdrawal, 
   }
 
   return lines.join('\n');
+}
+
+function withdrawalText(w) {
+  return w ? `VAR, ${w.until} tarihine kadar (${w.diagnosis}${w.treatment ? ', ' + w.treatment : ''})` : 'Yok';
 }
 
 function pregnancyText(p) {

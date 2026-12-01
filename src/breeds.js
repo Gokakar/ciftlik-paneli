@@ -39,6 +39,21 @@ const BREED_GROUPS = [
   },
 ];
 
+// Ortalama gebelik süresi (gün). Güvenilir veya birbiriyle uyumlu veri bulunamayan ırklarda 280 kullanılır.
+const DEFAULT_GESTATION_DAYS = 280;
+const GESTATION_DAYS = {
+  'Holstein (Siyah Alaca)': 279,
+  Jersey: 280,
+  'Ayrshire (Dunlop)': 282,
+  Hereford: 286,
+  'Charolais (Şarole)': 287,
+  'Brahman / Zebu': 292,
+  'Simental (Fleckvieh / Sarı Alaca)': 287,
+  'Brown Swiss (Montofon / İsviçre Esmeri)': 287,
+  Shorthorn: 284,
+};
+const gestationDays = (breed) => GESTATION_DAYS[breed] || DEFAULT_GESTATION_DAYS;
+
 const GENDERS = [
   { value: 'female', label: 'Dişi' },
   { value: 'male', label: 'Erkek' },
@@ -52,4 +67,4 @@ function breedType(name) {
   return null;
 }
 
-module.exports = { BREED_GROUPS, GENDERS, breedType };
+module.exports = { BREED_GROUPS, GENDERS, breedType, gestationDays };

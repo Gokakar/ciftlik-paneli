@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const Database = require('better-sqlite3');
-const { HERD } = require('./suru');
+const { HERD, FAMILIES } = require('./suru');
 const { buildScenarios } = require('./senaryolar');
 const life = require('./yasam');
 
@@ -19,6 +19,15 @@ const r1 = (n) => Math.round(n * 10) / 10;
 const near = (a, b, tolerance) => typeof a === 'number' && Math.abs(a - b) <= tolerance + 1e-9;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Panel ve simülasyon kodunun sürümü: dosyaların son değişme zamanları
+function codeVersion() {
+  const root = path.join(__dirname, '..');
+  return ['src', 'simulasyon'].flatMap((dir) => fs.readdirSync(path.join(root, dir), { recursive: true })
+    .filter((name) => /\.(js|sql)$/.test(name))
+    .map((name) => name + fs.statSync(path.join(root, dir, name)).mtimeMs)).sort().join('|');
+}
+const LOADED_VERSION = codeVersion();
 
 // Aynı tohum (seed) hep aynı simülasyonu üretir; bulunan hata tekrar denenebilir
 function createRandom(seed) {
@@ -40,6 +49,13 @@ const TEST_RATIONS = {
       { name: 'Mısır silajı', dry_matter_percent: 32, ration_percent: 30 },
     ],
   },
+  heifer: {
+    dm_percent: 2.3,
+    ingredients: [
+      { name: 'Kuru ot', dry_matter_percent: 88, ration_percent: 60 },
+      { name: 'Mısır silajı', dry_matter_percent: 32, ration_percent: 40 },
+    ],
+  },
   fattening: {
     dm_percent: null,
     ingredients: [
@@ -49,7 +65,9 @@ const TEST_RATIONS = {
     ],
   },
 };
-const STATUS_OF_GROUP = { sagmal: 'lactating', kuru: 'dry', duve: null, besi: 'fattening', boga: 'fattening', buzagi: 'calf' };
+const { EXPECTED_GESTATION } = require('./model');
+const COLOSTRUM_DAYS = 5;
+const STATUS_OF_GROUP = { sagmal: 'lactating', kuru: 'dry', duve: 'heifer', besi: 'fattening', boga: 'fattening', buzagi: 'calf' };
 
 class Simulation {
   constructor({ root, port, ration, otherRations = {}, startDate, seed = 1546, totalDays = 730 }) {
@@ -63,6 +81,8 @@ class Simulation {
     this.day = 0;
     this.date = startDate;
     this.animals = [];
+    this.departed = []; // satılan, kesilen ve ölenler: kayıtları sistemde kalmalı
+    this.extraLeft = []; // senaryoda eklenip çıkarılan deneme hayvanları
     this.weather = null; // olağandışı hava: { name, temp, milk, intake, lying, until }
     this.climate = null; // günlük iklim (yasam.js hesaplar)
     this.stats = life.createStats();
@@ -73,6 +93,7 @@ class Simulation {
     this.readNotices = new Set();
     this.noticeStages = {}; // "tür|hayvan|tarih" → görülen aşamalar
 
+    this.alertDays = {}; // "tarih|tür" → uyarı çıkan hayvanlar
     this.checks = {}; // kategori → { ok, fail }
     this.failures = [];
     this.observations = new Map();
@@ -93,11 +114,15 @@ class Simulation {
   }
 
   async startServer() {
+    // Sanal sunucu kodu diskten yeniden okur; bellekteki eski simülasyonla yeni panel kodu birlikte çalışmasın
+    if (codeVersion() !== LOADED_VERSION) {
+      throw new Error('Program güncellendi. Simülasyonun terminalinde Ctrl+C ile kapatıp "npm run simulasyon" ile yeniden açın.');
+    }
     this.server = fork(path.join(this.root, 'src', 'server.js'), [], {
       cwd: this.root,
       execArgv: ['-r', path.join(__dirname, 'saat.js')],
       // Boş anahtar: simülasyon ücretli yapay zeka isteği göndermez
-      env: { ...process.env, DB_PATH: this.dbPath, PORT: String(this.port), SIM_DATE: this.date, ANTHROPIC_API_KEY: '' },
+      env: { ...process.env, DB_PATH: this.dbPath, PORT: String(this.port), SIM_DATE: this.date, ANTHROPIC_API_KEY: '', COLOSTRUM_DAYS: String(COLOSTRUM_DAYS) },
       silent: true,
     });
     this.serverErrors = '';
@@ -179,6 +204,12 @@ class Simulation {
     this.observations.set(key, { key, title, text, suggestion, day: this.day });
   }
 
+  // Orana bağlı zayıf nokta: örnek arttıkça koşul geçerliliğini yitirirse listeden çıkar
+  observeWhile(condition, key, ...rest) {
+    if (condition) this.observe(key, ...rest);
+    else this.observations.delete(key);
+  }
+
   event(level, icon, text) {
     this.events.push({ id: this.events.length + 1, day: this.day, date: this.date, level, icon, text: String(text).slice(0, 300) });
   }
@@ -201,6 +232,16 @@ class Simulation {
     await this.applyRation(this.originalRation);
     for (const [type, r] of Object.entries(this.otherRations)) await this.must('PUT', '/feed/ingredients', { type, ...r });
     for (const def of HERD) await this.addAnimal(def);
+    const named = (name) => this.animals.find((a) => a.name === name);
+    for (const [child, mother, father] of FAMILIES) {
+      const a = named(child);
+      if (mother) a.dam = named(mother);
+      if (father) a.sire = { animal: named(father) };
+      await this.must('PUT', '/cows/' + a.id, {
+        ...(a.dam ? { mother_id: a.dam.id } : {}), ...(a.sire ? this.sireForm('father', a.sire) : {}),
+      });
+    }
+    for (const a of this.animals) await this.checkFamily(a);
     const males = this.animals.filter((a) => this.isMale(a)).length;
     this.check('Sürü kaydı', this.animals.length === 30 && males === 8, `${this.animals.length} hayvan, ${males} erkek`);
 
@@ -215,7 +256,28 @@ class Simulation {
     this.snapshotSeries({ milk: 0, feed: 0 });
   }
 
-  async addAnimal(def, { withWeight = true } = {}) {
+  async addAnimal(def, options) {
+    const a = this.createAnimal(def, options);
+    return this.registerAnimal(a, await this.must('POST', '/cows', this.animalForm(a)));
+  }
+
+  // Yeni kayıt formundaki alanlar
+  animalForm(a) {
+    return {
+      tag_number: a.tag, name: a.name, gender: a.gender, breed: a.breed, birth_date: a.hideBirthDate ? '' : a.birthDate,
+      status: STATUS_OF_GROUP[a.group] || '',
+      current_weight: a.sysWeight ?? '',
+      ...(a.dam ? { mother_id: a.dam.id } : {}),
+      ...(a.sire ? this.sireForm('father', a.sire) : {}),
+    };
+  }
+
+  // Boğa sürüdense { animal }, değilse sperma kodu { name }
+  sireForm(key, sire) {
+    return sire.animal ? { [key + '_id']: sire.animal.id } : { [key + '_name']: sire.name };
+  }
+
+  createAnimal(def, { withWeight = true } = {}) {
     const index = (this.tagCounter = (this.tagCounter || 0) + 1);
     const a = {
       ...def,
@@ -225,7 +287,10 @@ class Simulation {
       milkLog: [], // süt kayıtları, tarih sırasıyla
       alertDates: [], // ani süt düşüşü
       trendDates: [], // 30 günlük düşüş
-      behavior: {}, // tarih → sapan ölçüm ve yönler (davranış uyarısı)
+      behavior: {}, // tarih → davranış uyarısındaki sapmalar: { key, high }
+      openAlerts: [], // okunmamış uyarılar: { id, type, date, priority, cause }
+      milkStart: 0, // son doğumdan sonraki ilk kaydın milkLog'daki sırası
+      weighLog: withWeight ? [{ date: this.date, weight: def.weight }] : [],
       withdrawals: [],
       inseminations: [],
       vaccines: [],
@@ -237,20 +302,22 @@ class Simulation {
       calvedDay: null,
       today: {},
     };
+    a.index = index;
     life.initAnimal(this, a);
-    const created = await this.must('POST', '/cows', {
-      tag_number: a.tag, name: a.name, gender: a.gender, breed: a.breed, birth_date: a.hideBirthDate ? '' : a.birthDate,
-      status: STATUS_OF_GROUP[a.group] || '',
-      current_weight: withWeight ? a.weight : '',
-    });
+    return a;
+  }
+
+  // Sisteme eklenen hayvanın tartım, gebelik ve aşı planı
+  async registerAnimal(a, created) {
+    const { index } = a;
     a.id = created.id;
     this.animals.push(a);
-    if (this.day > 0 && withWeight) await this.planWeighing(a, addDays(this.date, 30));
+    if (this.day > 0 && a.sysWeight !== null) await this.planWeighing(a, addDays(this.date, 30));
 
     if (a.due) {
       const due = this.dayDate(a.due);
-      const rec = await this.must('POST', '/reproduction', { cow_id: a.id, insemination_date: addDays(due, -280), is_pregnant: 1 });
-      a.inseminations.push({ id: rec.id, date: addDays(due, -280), due, result: 1, calved: null, attempt: 1, preexisting: true });
+      const rec = await this.must('POST', '/reproduction', { cow_id: a.id, insemination_date: addDays(due, -EXPECTED_GESTATION[a.breed]), is_pregnant: 1 });
+      a.inseminations.push({ id: rec.id, date: addDays(due, -EXPECTED_GESTATION[a.breed]), due, result: 1, calved: null, attempt: 1, preexisting: true });
       this.check('Üreme hesabı', rec.expected_calving_date === due, `${a.name}: beklenen doğum ${rec.expected_calving_date}, olması gereken ${due}`);
     }
     // Başlangıçta şap aşıları farklı günlere dağıtılır. Buzağının ilk aşısı 120. gündedir (örnek takvim).
@@ -270,16 +337,81 @@ class Simulation {
     a.plan = { next, interval };
   }
 
-  // Ölen veya satılan hayvan: kaydı silinir, hiçbir yerde izi kalmamalı
-  async deleteAnimal(a) {
-    await this.must('DELETE', '/cows/' + a.id);
+  // Satılan, kesilen veya ölen hayvan: günlük işlerden çıkar, ama hiçbir kaydı kaybolmaz
+  async leaveHerd(a, type) {
+    await this.mustReject(405, 'DELETE', '/cows/' + a.id, undefined, 'Hayvan kaydını silme');
+    const meat = this.meatWithdrawal(a);
+    if (meat) this.check('Arınmada satış onayı', type === 'dead', `${a.name}: kesim arınması ${meat} gününe kadar sürerken satıldı`);
+    const note = 'Simülasyon kaydı';
+    const result = await this.must('PUT', `/cows/${a.id}/exit`, { exit_type: type, exit_date: this.date, exit_note: note });
+    this.check('Ayrılan hayvanın kayıtları', result.exit_type === type && result.exit_date === this.date && result.exit_note === note,
+      `${a.name}: ${result.exit_type} ${result.exit_date}`);
+    a.left = { type, date: this.date };
     this.animals = this.animals.filter((x) => x !== a);
+    this.departed.push(a);
+    await this.mustReject(409, 'POST', '/sensors/activity', { earTag: a.tag, lying_hours: 10 }, 'Ayrılan hayvana sensör verisi');
+    await this.mustReject(409, 'POST', '/weights', { cow_id: a.id, weight_kg: 500 }, 'Ayrılan hayvana tartım');
+    await this.mustReject(409, 'POST', `/cows/${a.id}/health`, { diagnosis: 'Deneme' }, 'Ayrılan hayvana sağlık kaydı');
+    await this.mustReject(409, 'POST', '/cows', { tag_number: a.tag, gender: 'female' }, 'Ayrılan hayvanın küpesini yeniden kullanma');
+    if (!this.isMale(a)) {
+      await this.mustReject(409, 'POST', '/daily', { cow_id: a.id, record_date: this.date, milk_liters: 10 }, 'Ayrılan hayvana süt kaydı');
+      await this.mustReject(409, 'POST', '/reproduction', { cow_id: a.id, insemination_date: this.date }, 'Ayrılan hayvana tohumlama');
+    }
+    await this.checkDeparted(a, 'Ayrıldığı gün');
     const left = (await this.call('GET', '/tasks')).b.filter((t) => t.cow_id === a.id).length
       + (await this.call('GET', '/notifications')).b.filter((t) => t.cow_id === a.id).length
       + (await this.call('GET', '/daily/alerts')).b.filter((t) => t.cow_id === a.id).length;
-    this.check('Silinen hayvandan kayıt kalmaz', left === 0, `${a.name}: ${left} görev, bildirim veya uyarı kaldı`);
+    this.check('Ayrılan hayvan günlük işlerde görünmez', left === 0, `${a.name}: ${left} görev, bildirim veya uyarı kaldı`);
     const gate = await this.call('GET', '/milking-gate/' + a.tag);
-    this.check('Sağım kapısı', gate.s === 404 && gate.b.action === 'DIVERT_MILK', `${a.name}: silinen küpede süt ayrılmadı`);
+    this.check('Sağım kapısı', gate.s === 200 && gate.b.action === 'DIVERT_MILK' && /ayrılmış/.test(gate.b.reason), `${a.name}: ayrılan hayvanın küpesinde süt ayrılmadı`);
+  }
+
+  // Ayrılan hayvanın günlük kayıtları, tohumlamaları ve ayrıldığı günkü yaşı, durumu ve kilosu korunmalı
+  async checkDeparted(a, label) {
+    const c = (await this.call('GET', '/cows/' + a.id)).b;
+    const expected = {
+      ayrilma: [a.left.type, a.left.date],
+      yas: a.hideBirthDate ? null : daysBetween(a.birthDate, a.left.date),
+      durum: STATUS_OF_GROUP[a.group],
+      kilo: a.sysWeight,
+      tohumlama: a.inseminations.map((i) => [i.id, i.result, i.calved]).sort((x, y) => x[0] - y[0]),
+      uyari: a.alertDates.length + a.trendDates.length + Object.keys(a.behavior).length,
+      arinma: [...a.withdrawals].sort(),
+    };
+    const actual = {
+      ayrilma: [c.exit_type, c.exit_date],
+      yas: c.age_days,
+      durum: c.status,
+      kilo: c.current_weight,
+      tohumlama: c.reproduction.map((r) => [r.id, r.is_pregnant, r.actual_calving_date]).sort((x, y) => x[0] - y[0]),
+      uyari: c.alerts.length,
+      arinma: c.health.map((h) => h.milk_withdrawal_until || h.meat_withdrawal_until).filter(Boolean).sort(),
+    };
+    const diff = Object.keys(expected).filter((k) => !same(expected[k], actual[k]));
+    this.check('Ayrılan hayvanın kayıtları', !diff.length,
+      `${label}, ${a.name}: ${diff.map((k) => `${k}: sistem ${JSON.stringify(actual[k])}, defter ${JSON.stringify(expected[k])}`).join('; ')}`);
+    this.checkDays(a, c, label);
+  }
+
+  // Anne, baba ve yavrular simülasyonun kendi defteriyle aynı olmalı
+  async checkFamily(a) {
+    const { animal, offspring, counts } = (await this.call('GET', '/pedigree/' + a.id)).b;
+    const all = [...this.animals, ...this.departed];
+    const children = all.filter((x) => x.dam === a || (x.sire && x.sire.animal === a));
+    const count = (test) => children.filter(test).length;
+    const ref = (node) => (node ? node.id ?? node.name : null);
+    const sireRef = (x) => (x.sire ? (x.sire.animal ? x.sire.animal.id : x.sire.name) : null);
+    const grandparents = a.dam ? [a.dam.dam ? a.dam.dam.id : null, sireRef(a.dam)] : null;
+    const expected = [
+      a.dam ? a.dam.id : null, sireRef(a), grandparents, children.map((x) => x.id).sort((x, y) => x - y),
+      [children.length, count((x) => !this.isMale(x)), count((x) => this.isMale(x)), count((x) => !x.left), count((x) => x.left)],
+    ];
+    const actual = [
+      ref(animal.mother), ref(animal.father), animal.mother ? [ref(animal.mother.mother), ref(animal.mother.father)] : null,
+      offspring.map((x) => x.id).sort((x, y) => x - y),
+      [counts.total, counts.female, counts.male, counts.in_herd, counts.left],
+    ];
+    this.check('Soy ağacı', same(actual, expected), `${a.name}: sistem ${JSON.stringify(actual)}, defter ${JSON.stringify(expected)}`);
   }
 
   async dryOff(a) {
@@ -302,6 +434,23 @@ class Simulation {
   activeWithdrawal(a) {
     const until = a.withdrawals.reduce((latest, d) => (d > latest ? d : latest), '');
     return until && until >= this.date ? until : null;
+  }
+  meatWithdrawal(a) { return a.meatUntil && a.meatUntil >= this.date ? a.meatUntil : null; }
+  // Verilen güne kadarki son doğum
+  lastCalving(a, date = this.date) {
+    return a.inseminations.map((i) => i.calved).filter((d) => d && d <= date).sort().pop() || null;
+  }
+  colostrumUntil(a) {
+    const calved = this.lastCalving(a);
+    return calved && daysBetween(calved, this.date) <= COLOSTRUM_DAYS ? addDays(calved, COLOSTRUM_DAYS) : null;
+  }
+  addOpenAlert(a, alert, priority, cause, text) {
+    a.openAlerts.push({ id: alert.id, type: alert.alert_type, date: alert.record_date, priority, cause });
+    this.check('Uyarı önemi ve nedeni', alert.priority === priority && alert.cause === cause
+      && (alert.ai_status === 'yok') === (priority === 'watch' || cause === 'heat'),
+    `${a.name} ${text}: sistem ${alert.priority}/${alert.cause}/${alert.ai_status}, olması gereken ${priority}/${cause}`);
+    // Aynı gün ve türde uyarı çıkan hayvanlar (kızgınlık hariç)
+    if (cause !== 'heat') (this.alertDays[`${alert.record_date}|${alert.alert_type}`] ||= new Set()).add(a.id);
   }
   lastMilk(a) { return a.milkLog.length ? a.milkLog[a.milkLog.length - 1] : null; }
 
@@ -334,9 +483,9 @@ class Simulation {
       .sort();
   }
 
-  // Kural: önceki en fazla 7 kaydın (en az 3) ortalamasına göre %15+ düşüş
+  // Kural: son doğumdan sonraki en fazla 7 kaydın (en az 3) ortalamasına göre %15+ düşüş
   expectedDrop(a, milk) {
-    const previous = a.milkLog.slice(-this.config.lookbackDays);
+    const previous = a.milkLog.slice(a.milkStart).slice(-this.config.lookbackDays);
     if (previous.length < 3) return null;
     const avg = previous.reduce((x, y) => x + y, 0) / previous.length;
     const drop = (avg - milk) / avg;
@@ -347,9 +496,11 @@ class Simulation {
   expectedTrend(a, milk) {
     if (a.trendDates.some((d) => daysBetween(d, this.date) < 10)) return null;
     const periods = [[], [], []];
+    const calved = this.lastCalving(a) || '';
     for (let ago = 29; ago >= 1; ago--) {
-      const row = a.days[addDays(this.date, -ago)];
-      if (row && row.milk != null) periods[2 - Math.floor(ago / 10)].push(row.milk);
+      const date = addDays(this.date, -ago);
+      const row = a.days[date];
+      if (date >= calved && row && row.milk != null) periods[2 - Math.floor(ago / 10)].push(row.milk);
     }
     periods[2].push(milk);
     if (periods.some((p) => p.length < 3)) return null;
@@ -359,25 +510,55 @@ class Simulation {
     return drop / first >= 0.15 && steady ? (drop / first) * 100 : null;
   }
 
-  // Kural: önceki 14 günün (en az 3 ölçüm) ortalamasından 2 saatten veya %25'ten fazla (ve en az yarım saat) sapma
-  expectedBehavior(a, date) {
+  // Ölçümün önceki 14 günün (en az 3 ölçüm) ortalamasından farkı: saat ve oran
+  change(a, date, key) {
     const row = a.days[date];
-    const previous = [];
+    const values = [];
     for (let ago = 14; ago >= 1; ago--) {
-      const d = addDays(date, -ago);
-      if (a.days[d]) previous.push(d);
+      const day = a.days[addDays(date, -ago)];
+      if (day && day[key] != null) values.push(day[key]);
     }
-    const keys = [];
+    if (!row || row[key] == null || values.length < 3) return null;
+    const avg = values.reduce((x, y) => x + y, 0) / values.length;
+    return { diff: row[key] - avg, ratio: (row[key] - avg) / avg };
+  }
+
+  // Kural: 2 saatten veya %25'ten fazla (ve en az yarım saat) sapma. Önemli sayılması için iki ölçüm birlikte sapmalı,
+  // bir gün önce de aynı yönde sınırın yarısı aşılmış olmalı ya da fark 3 saati veya %40'ı geçmeli.
+  // Kızgınlık olasılığı: uygun dişide az yatma + yemlikte en az %10 azalma.
+  expectedBehavior(a, date) {
+    const over = (c, hours, ratio) => Math.abs(c.diff) > hours + 1e-6 || Math.abs(c.ratio) > ratio + 1e-8;
+    const found = [];
     for (const key of ['lying', 'feeding']) {
-      const values = previous.map((d) => a.days[d][key]).filter((v) => v != null);
-      if (values.length < 3 || row[key] == null) continue;
-      const avg = values.reduce((x, y) => x + y, 0) / values.length;
-      const diff = Math.abs(row[key] - avg);
-      if (diff >= 0.5 - 1e-6 && (diff > 2 + 1e-6 || diff / avg > 0.25 + 1e-8)) keys.push(key + (row[key] > avg ? '+' : '-'));
+      const c = this.change(a, date, key);
+      if (c && Math.abs(c.diff) >= 0.5 - 1e-6 && over(c, 2, 0.25)) found.push({ key, c });
     }
-    // Son 6 günde aynı ölçüm ve yön için uyarıldıysa tekrar uyarılmaz
+    const list = found.map(({ key, c }) => {
+      const before = this.change(a, addDays(date, -1), key);
+      const lasting = before && Math.sign(before.diff) === Math.sign(c.diff) && over(before, 1, 0.125);
+      return { key: key + (c.diff > 0 ? '+' : '-'), high: !!(found.length === 2 || lasting || over(c, 3, 0.4)) };
+    });
+    // Son 6 günde aynı veya daha yüksek önemle uyarıldıysa tekrar edilmez
     const warned = [1, 2, 3, 4, 5, 6].flatMap((ago) => a.behavior[addDays(date, -ago)] || []);
-    return keys.some((k) => !warned.includes(k)) ? keys : null;
+    const fresh = list.filter((d) => !warned.some((w) => w.key === d.key && (w.high || !d.high)));
+    if (!fresh.length) return null;
+
+    const feeding = this.change(a, date, 'feeding');
+    let cause = null;
+    if (list.some((d) => d.key === 'lying-') && this.heatPossible(a, date)) {
+      cause = feeding && feeding.ratio <= -0.1 + 1e-8 ? 'heat' : 'heat_or_health';
+    }
+    return { list, priority: cause === 'heat' || fresh.some((d) => d.high) ? 'high' : 'watch', cause };
+  }
+
+  heatPossible(a, date) {
+    if (!['sagmal', 'duve'].includes(a.group) || a.healthStatus !== 'saglikli' || this.activePregnancy(a)) return false;
+    const age = daysBetween(a.birthDate, date);
+    if (!a.hideBirthDate && (age < 300 || age < this.config.calfAgeDays)) return false;
+    const calved = this.lastCalving(a, date);
+    if (calved && daysBetween(calved, date) < 20) return false;
+    const service = a.inseminations.map((i) => i.date).filter((d) => d <= date).sort().pop();
+    return !service || daysBetween(service, date) >= 17;
   }
 
   // ---- Bir gün ----
@@ -463,15 +644,30 @@ class Simulation {
     }
   }
 
+  // Kural: 50 kg veya %15 (hangisi küçükse). Artışta sınır geçen güne göre (en çok 60 gün) genişler:
+  // buzağı 1,2, büyüyen veya erkek 1,8, yetişkin 1 kg/gün. İki tartım arasında doğurduysa %20'ye kadar azalma olağandır.
+  needsConfirmation(a, weight) {
+    const before = a.weighLog.filter((w) => w.date < this.date).pop() || a.weighLog.find((w) => w.date === this.date);
+    if (!before) return false;
+    const base = Math.min(50, before.weight * 0.15);
+    const age = a.hideBirthDate ? null : daysBetween(a.birthDate, this.date);
+    let rate = this.isMale(a) || (age !== null && age < 900) ? 1.8 : 1;
+    if (age !== null && age < this.config.calfAgeDays) rate = 1.2;
+    const up = Math.max(base, rate * Math.min(60, daysBetween(before.date, this.date)));
+    const calved = this.lastCalving(a);
+    const down = calved && calved >= before.date ? Math.max(base, before.weight * 0.2) : base;
+    const diff = weight - before.weight;
+    return diff > up + 1e-6 || -diff > down + 1e-6;
+  }
+
   async weigh(a, extra = {}) {
     const weight = life.scaleReading(this, a);
     a.today.changed = true;
     this.weighings.total++;
     const body = { cow_id: a.id, weight_kg: weight, ...extra };
-    // Önceki günün tartımından 50 kg'dan veya %15'ten fazla fark onaysız kaydedilmemeli
-    const previous = a.lastWeighing && a.lastWeighing.date < this.date ? a.lastWeighing.weight : a.sysWeight;
-    const diff = previous ? Math.abs(weight - previous) : 0;
-    if (diff > 50 || (previous && (diff / previous) * 100 > 15)) {
+    // Beklenenden fazla fark onaysız kaydedilmemeli
+    if (this.needsConfirmation(a, weight)) {
+      const previous = a.sysWeight;
       const first = await this.call('POST', '/weights', body);
       this.check('Kilo onayı', first.s === 409 && first.b.requiresConfirmation === true,
         `${a.name}: ${previous} → ${weight} kg onaysız kabul edildi (${first.s})`);
@@ -480,13 +676,14 @@ class Simulation {
       if (a.group === 'buzagi') this.weighings.calves++;
       const { total, confirmed, calves } = this.weighings;
       if (confirmed >= 10) {
-        this.observe('kiloOnayi', 'Doğru kilolarda da sık sık onay isteniyor',
+        this.observeWhile(confirmed / total >= 0.05, 'kiloOnayi', 'Doğru kilolarda da sık sık onay isteniyor',
           `Doğru girilen ${total} tartımın ${confirmed} tanesinde (%${Math.round((confirmed / total) * 100)}) onay istendi; ${calves} tanesi buzağıydı. Buzağı ayda %15'ten fazla büyüyebilir, inek doğumda 50 kg'dan fazla kaybedebilir. Çok sık çıkan onay, gerçek yazım hatasının gözden kaçmasına yol açabilir.`,
           'Onay sınırı yaşa, geçen gün sayısına ve yakın zamanda doğum olup olmadığına göre ayarlansın.');
       }
     }
     const res = await this.must('POST', '/weights', body);
-    a.lastWeighing = { date: this.date, weight };
+    a.weighLog = a.weighLog.filter((w) => w.date !== this.date);
+    a.weighLog.push({ date: this.date, weight });
     a.sysWeight = weight;
     const interval = a.plan ? a.plan.interval : null;
     const next = extra.next_date || (interval ? addDays(this.date, interval) : null);
@@ -501,7 +698,8 @@ class Simulation {
     for (const a of this.animals) {
       const gate = await this.call('GET', '/milking-gate/' + a.tag);
       const unsafe = this.activeWithdrawal(a);
-      const expected = this.isMale(a) || unsafe ? 'DIVERT_MILK' : 'ALLOW_TANK';
+      const colostrum = this.colostrumUntil(a);
+      const expected = a.group !== 'sagmal' || unsafe || colostrum ? 'DIVERT_MILK' : 'ALLOW_TANK';
       this.check('Sağım kapısı', gate.s === 200 && gate.b.action === expected && gate.b.alert === (expected === 'DIVERT_MILK'),
         `${a.name}: ${gate.b.action}, olması gereken ${expected}`);
       a.today.gate = gate.b.action;
@@ -524,13 +722,15 @@ class Simulation {
         a.today.alert = trend.drop_percent;
         this.totals.alerts++;
         this.event('uyari', '📉', `30 günlük düşüş uyarısı: ${a.name} %${trend.drop_percent}`);
-        this.trendAlerts = (this.trendAlerts || 0) + 1;
         const pregnancy = this.activePregnancy(a);
         const pregnantDays = pregnancy ? daysBetween(pregnancy.date, this.date) : 0;
-        if (!a.sick && !a.sneakyUntil && a.sneaky === 1 && pregnantDays >= 120) {
+        const late = pregnantDays >= 120;
+        this.addOpenAlert(a, trend, late && expectedTrend < 25 ? 'watch' : 'high', late ? 'late_pregnancy' : null, '30 günlük düşüş');
+        if (trend.priority === 'high') this.trendAlerts = (this.trendAlerts || 0) + 1;
+        if (trend.priority === 'high' && !a.sick && !a.sneakyUntil && a.sneaky === 1 && pregnantDays >= 120) {
           this.naturalTrends = (this.naturalTrends || 0) + 1;
-          this.observe('dogalDusus', 'Gebelikteki doğal süt azalması da uyarı veriyor',
-            `30 günlük ${this.trendAlerts} uyarının ${this.naturalTrends} tanesi, gebeliği 120 günü geçmiş ve hasta olmayan ineklerde çıktı. Örneğin ${a.name} ${pregnantDays} günlük gebeydi. Bu dönemde sütün azalması beklenir.`,
+          if (this.naturalTrends >= 5) this.observe('dogalDusus', 'Gebelikteki doğal süt azalması da önemli uyarı veriyor',
+            `30 günlük ${this.trendAlerts} önemli uyarının ${this.naturalTrends} tanesi, gebeliği 120 günü geçmiş ve hasta olmayan ineklerde çıktı. Örneğin ${a.name} ${pregnantDays} günlük gebeydi. Bu dönemde sütün azalması beklenir.`,
             'İleri gebelikte uyarı, beklenen azalmaya göre yumuşatılsın veya nedeni "gebelik" olarak gösterilsin.');
         }
       }
@@ -547,17 +747,13 @@ class Simulation {
 
       const toTank = gate.b.action === 'ALLOW_TANK';
       this.check('Tanka antibiyotikli süt girmez', !(toTank && unsafe), `${a.name}: arınma ${unsafe} tarihine kadar sürüyor`);
-      const fresh = a.calvedDay !== null && this.day - a.calvedDay < 5;
-      if (toTank && fresh) {
-        this.observe('kolostrum', 'Yeni doğum yapan ineğin sütü tanka yönlendiriliyor',
-          `${a.name} ${this.day - a.calvedDay}. gününde (ağız sütü dönemi), ama kapı ALLOW_TANK dedi. Simülasyonda bu süt elle ayrıldı.`,
-          'Doğumdan sonra veterinerin veya süt alıcısının belirttiği süre boyunca kapı sütü ayırsın.');
-      }
-      if (toTank && !fresh) sum.tank += milk;
+      this.check('Tanka ağız sütü girmez', !(toTank && colostrum), `${a.name}: ağız sütü dönemi ${colostrum} tarihine kadar sürüyor`);
+      if (toTank) sum.tank += milk;
       else sum.diverted += milk;
 
       if (alert) {
         a.alertDates.push(this.date);
+        this.addOpenAlert(a, alert, 'high', null, 'ani düşüş');
         a.today.alert = alert.drop_percent;
         sum.alerts++;
       }
@@ -566,7 +762,6 @@ class Simulation {
       const names = this.animals.filter((a) => a.alertDates.includes(this.date)).map((a) => `${a.name} %${a.today.alert}`);
       this.event('uyari', '📉', `Süt düşüşü uyarısı (${sum.alerts}): ${names.slice(0, 4).join(', ')}${names.length > 4 ? '…' : ''}`);
     }
-    if (sum.alerts >= 8) this.observeFlood('süt', sum.alerts);
     for (const k of Object.keys(sum)) {
       this.totals[k] += sum[k];
       sum[k] = r1(sum[k]);
@@ -578,14 +773,33 @@ class Simulation {
     const res = await this.must('POST', '/sensors/activity', {
       earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding, record_date: date,
     });
+    return this.checkActivity(a, date, row, res);
+  }
+
+  // Sistemin yanıtını defterle karşılaştırır (tek veya toplu gönderim)
+  checkActivity(a, date, row, res) {
     Object.assign((a.days[date] ||= {}), row);
     const expected = this.expectedBehavior(a, date);
-    if (expected) a.behavior[date] = expected;
-    else delete a.behavior[date];
+    const isNew = expected && !a.behavior[date];
+    if (expected) a.behavior[date] = expected.list;
+    else if (a.behavior[date]) {
+      // Aynı gün gelen yeni ölçüm normale döndüyse okunmamış uyarı kalkar
+      delete a.behavior[date];
+      a.openAlerts = a.openAlerts.filter((x) => x.type !== 'activity' || x.date !== date);
+      this.alertDays[date + '|activity']?.delete(a.id);
+    }
     const actual = res.alert && JSON.parse(res.alert.details)
-      .map((d) => d.metric.replace('_hours', '') + (d.diff_hours > 0 ? '+' : '-'));
-    this.check('Davranış uyarısı', same(actual, expected), `${a.name} ${date}: sistem ${actual}, olması gereken ${expected}`);
-    if (expected && date === this.date) a.today.behavior = true;
+      .map((d) => ({ key: d.metric.replace('_hours', '') + (d.diff_hours > 0 ? '+' : '-'), high: d.priority === 'high' }));
+    this.check('Davranış uyarısı', same(actual, expected && expected.list),
+      `${a.name} ${date}: sistem ${JSON.stringify(actual)}, olması gereken ${JSON.stringify(expected)}`);
+    if (expected && res.alert) {
+      if (!isNew) {
+        a.openAlerts = a.openAlerts.filter((x) => x.id !== res.alert.id);
+        this.alertDays[date + '|activity']?.delete(a.id);
+      }
+      this.addOpenAlert(a, res.alert, expected.priority, expected.cause, 'davranış');
+    }
+    if (expected && date === this.date) Object.assign(a.today, { behavior: true, behaviorPriority: expected.priority, behaviorCause: expected.cause });
     return res;
   }
 
@@ -603,39 +817,89 @@ class Simulation {
     }));
     const warned = this.animals.filter((a) => a.today.behavior);
     this.totals.behavior += warned.length;
+    // Hava veya yem gibi ortak sorunlar ayrı grupta gösterildiği için hayvana özel önemli uyarılara sayılmaz
+    const herdWide = this.isHerdWide(this.date, 'activity');
     for (const a of warned) {
-      this.stats.behavior.total++;
-      this.stats.behavior[life.behaviorCause(this, a)]++;
       if (a.sick) a.sick.noticed = true;
-      if (a.today.heat) this.stats.heatsWarned++;
+      const { behaviorPriority: priority, behaviorCause: cause } = a.today;
+      if (cause === 'heat') {
+        this.stats.heatLabels.total++;
+        if (a.today.heat) this.stats.heatLabels.correct++;
+      } else if (priority === 'watch') this.stats.watchAlerts++;
+      else if (herdWide) this.stats.herdAlerts++;
+      else {
+        this.stats.behavior.total++;
+        this.stats.behavior[life.behaviorCause(this, a)]++;
+      }
+      if (a.sick && priority === 'high') a.sick.highAlert = true;
+      if (a.today.heat && priority === 'high' && !cause) this.stats.heatsWarned++;
     }
     if (warned.length) {
       const names = warned.map((a) => a.name);
       this.event('uyari', '🩺', `Davranış uyarısı (${names.length}): ${names.slice(0, 4).join(', ')}${names.length > 4 ? '…' : ''}`);
     }
-    if (warned.length >= 8) this.observeFlood('davranış', warned.length);
   }
 
-  observeFlood(kind, count) {
-    this.floodDays = (this.floodDays || new Set()).add(this.day);
-    this.observe('uyariSeli', 'Sürü geneli sorunda uyarılar birikiyor',
-      `${this.floodDays.size} günde, günde 8 veya daha fazla hayvana ayrı uyarı açıldı (son olarak ${count} ${kind} uyarısı). Ortak neden tek bakışta görünmüyor.`,
-      'Aynı gün çok sayıda hayvanda sorun olursa tek bir "sürü geneli" uyarısı gösterilsin.');
+  // Kural: aynı gün ve türde en az 5 hayvan ve o gün ölçülenlerin en az %20'si
+  isHerdWide(date, type) {
+    const affected = (this.alertDays[`${date}|${type}`] || new Set()).size;
+    if (type === 'milk_trend' || affected < 5) return false;
+    const measured = [...this.animals, ...this.departed].filter((a) => {
+      const row = a.days[date];
+      return row && (type === 'milk_drop' ? row.milk != null : row.lying != null || row.feeding != null);
+    }).length;
+    return affected >= measured * 0.2;
   }
 
-  // Davranış uyarılarının simülasyondaki gerçek nedenleri
+  // Uyarı bölümü: sürü geneli gruplar, hayvan başına sayılar ve listedeki rozet
+  async verifyAlerts() {
+    const overview = (await this.call('GET', '/daily/alerts/open')).b;
+    const herd = new Map();
+    const animals = [];
+    for (const a of this.animals) {
+      const own = a.openAlerts.filter((x) => {
+        const inGroup = x.cause !== 'heat' && this.isHerdWide(x.date, x.type);
+        if (inGroup) herd.set(`${x.date}|${x.type}`, [...(herd.get(`${x.date}|${x.type}`) || []), x.id]);
+        return !inGroup;
+      });
+      const important = own.filter((x) => x.priority === 'high').length;
+      if (own.length) animals.push([a.id, important, own.length - important]);
+      a.important = important;
+    }
+    const byId = (x, y) => x[0] - y[0];
+    const actualAnimals = overview.animals.map((a) => [a.cow_id, a.important, a.watch]).sort(byId);
+    this.check('Uyarı kutuları', same(actualAnimals, animals.sort(byId)),
+      `sistem ${JSON.stringify(actualAnimals).slice(0, 150)}, defter ${JSON.stringify(animals).slice(0, 150)}`);
+    const sortIds = (ids) => [...ids].sort((x, y) => x - y);
+    const actualHerd = overview.herd.map((e) => [`${e.record_date}|${e.alert_type}`, sortIds(e.ids)]).sort();
+    const expectedHerd = [...herd].map(([k, ids]) => [k, sortIds(ids)]).sort();
+    this.check('Sürü geneli uyarı', same(actualHerd, expectedHerd),
+      `sistem ${JSON.stringify(actualHerd).slice(0, 150)}, defter ${JSON.stringify(expectedHerd).slice(0, 150)}`);
+
+    // Çiftçi haftada bir uyarıları kontrol edip okundu yapar
+    if (this.day % 7 || !this.day) return;
+    const a = this.animals.find((x) => x.openAlerts.length);
+    if (a) {
+      const list = (await this.call('GET', '/daily/alerts/open/' + a.id)).b;
+      this.check('Uyarı kutuları', same(sortIds(list.map((x) => x.id)), sortIds(a.openAlerts.map((x) => x.id))), `${a.name}: kutunun içeriği farklı`);
+    }
+    await this.must('POST', '/daily/alerts/read', { ids: this.animals.flatMap((x) => x.openAlerts.map((y) => y.id)) });
+    for (const x of this.animals) Object.assign(x, { openAlerts: [], important: 0 });
+  }
+
+  // Önemli davranış uyarılarının (sürü geneli ve kızgınlık hariç) simülasyondaki gerçek nedenleri
   observeAlerts() {
     const b = this.stats.behavior;
-    if (b.total >= 60 && b.nedensiz / b.total >= 0.2) {
+    if (b.total >= 60) {
       const percent = (n) => `%${Math.round((n / b.total) * 100)}`;
-      this.observe('yersizUyari', 'Davranış uyarılarının bir kısmı normal günlük dalgalanma',
-        `${b.total} davranış uyarısının nedenleri: ${percent(b.hastalik)} hastalık, ${percent(b.cevre)} hava veya yem, ${percent(b.kizginlik)} kızgınlık, ${percent(b.dogum)} doğum sonrası; ${percent(b.nedensiz)} için simülasyonda özel bir neden yoktu. Sonuç, modeldeki günlük dalgalanma varsayımına bağlıdır.`,
-        'Sınır her hayvanın kendi dalgalanmasına göre belirlensin veya sapma iki gün sürerse uyarı verilsin. Gerçek sensör verisiyle yeniden ayarlansın.');
+      this.observeWhile(b.nedensiz / b.total >= 0.2, 'yersizUyari', 'Önemli davranış uyarılarının bir kısmı normal dalgalanma olabilir',
+        `Hayvana özel ${b.total} önemli davranış uyarısının nedenleri: ${percent(b.hastalik)} hastalık, ${percent(b.cevre)} hava veya yem, ${percent(b.kizginlik)} kızgınlık, ${percent(b.dogum)} doğum sonrası; ${percent(b.nedensiz)} için simülasyonda özel bir neden yoktu. ${this.stats.watchAlerts} uyarı takipte, ${this.stats.herdAlerts} uyarı sürü geneli grubunda gösterildi. Sonuç, modeldeki günlük dalgalanma varsayımına bağlıdır.`,
+        'Sınırlar birkaç haftalık gerçek sensör verisi toplanınca yeniden ayarlansın.');
     }
-    if (this.stats.heatsWarned >= 10) {
-      this.observe('kizginlik', 'Kızgınlık, sağlık sorunu gibi gösteriliyor',
-        `${this.stats.heatsWarned} kızgınlık gününde "sağlık kontrolü önerilir" uyarısı çıktı. Modelde inek kızgınlıkta daha az yatıyor ve daha az yem yiyor. Bu bilgi tohumlama zamanını yakalamak için kullanılabilirdi.`,
-        'Boş ve tohumlama zamanı gelmiş hayvanda az yatma "olası kızgınlık" olarak da gösterilsin.');
+    if (this.stats.heatsWarned + this.stats.heatLabels.correct >= 30) {
+      this.observeWhile(this.stats.heatsWarned > this.stats.heatLabels.correct, 'kizginlik', 'Kızgınlıkların çoğu sağlık sorunu gibi gösteriliyor',
+        `${this.stats.heatsWarned} kızgınlık günü, kızgınlıktan hiç söz etmeyen önemli sağlık uyarısı verdi; ${this.stats.heatLabels.correct} tanesi "olası kızgınlık" olarak gösterildi.`,
+        'Olası kızgınlık kuralı gerçek verilerle yeniden ayarlansın.');
     }
   }
 
@@ -661,11 +925,6 @@ class Simulation {
       a.today.plan = plan;
       if (!plan) continue;
       const intake = life.intakeFactor(this, a);
-      if (a.group === 'duve') {
-        this.observe('duveYem', 'Düvelere sağmal inek rasyonu hesaplanıyor',
-          `Örneğin ${a.name} (${a.sysWeight} kg) hiç doğurmadı, ama süt yemi dahil sağmal karışımından günde ${plan.total_fresh_kg} kg yaş yem hesaplandı. Sistemde düve durumu ve düve rasyonu yok.`,
-          'Düve durumu ve veteriner veya zooteknistle belirlenen ayrı bir düve rasyonu eklensin.');
-      }
       for (const item of plan.items) {
         const t = this.rationType(a) === 'lactating' && this.feedTotals.get(item.name);
         if (t) { t.dm += item.dm_kg; t.fresh += item.fresh_kg; }
@@ -692,10 +951,10 @@ class Simulation {
     return totalFresh;
   }
 
-  // Buzağıda null; durumu seçilmemiş düvede sağmal rasyonu
+  // Buzağıda null
   rationType(a) {
     const status = STATUS_OF_GROUP[a.group];
-    return status === 'calf' ? null : status || 'lactating';
+    return status === 'calf' ? null : status;
   }
 
   checkFeed(a, feed) {
@@ -743,8 +1002,17 @@ class Simulation {
 
   async verifyState() {
     await this.verifyTasks('akşam');
+    const alertsOpen = Object.fromEntries((await this.call('GET', '/cows')).b.map((c) => [c.id, c.open_alerts]));
+    const read = this.day % 7 === 0;
+    await this.verifyAlerts();
+    if (!read) {
+      for (const a of this.animals) {
+        this.check('Uyarı kutuları', alertsOpen[a.id] === a.important, `${a.name}: rozet ${alertsOpen[a.id]}, olması gereken ${a.important}`);
+      }
+    }
 
-    const all = this.animals.flatMap((a) => a.inseminations);
+    // Ayrılan hayvanların tohumlamaları da orana dahildir
+    const all = [...this.animals, ...this.departed].flatMap((a) => a.inseminations);
     const pregnant = all.filter((i) => i.result === 1).length;
     const stats = (await this.call('GET', '/reproduction/stats')).b;
     this.check('Gebelik oranı',
@@ -756,6 +1024,9 @@ class Simulation {
     const list = (await this.call('GET', '/cows')).b;
     this.check('Hayvan kayıtları', same(list.map((c) => c.id).sort(), this.animals.map((a) => a.id).sort()),
       `Listede ${list.length} hayvan var, olması gereken ${this.animals.length}`);
+    const gone = (await this.call('GET', '/cows?scope=left')).b.map((c) => c.id).sort();
+    this.check('Ayrılan hayvanın kayıtları', same(gone, [...this.departed.map((a) => a.id), ...this.extraLeft].sort()),
+      `Ayrılanlar listesinde ${gone.length} hayvan var, olması gereken ${this.departed.length + this.extraLeft.length}`);
     // Geçmiş uzadıkça ayrıntı yanıtları büyür: ilk aydan sonra o gün değişenler her gün, diğerleri 4 günde bir
     for (const a of this.animals) {
       if (this.day > 30 && !a.today.changed && (a.id + this.day) % 4) continue;
@@ -778,6 +1049,8 @@ class Simulation {
       durum: STATUS_OF_GROUP[a.group],
       saglik: a.healthStatus,
       arinma: this.activeWithdrawal(a),
+      kesim: this.meatWithdrawal(a),
+      agizSutu: this.colostrumUntil(a),
       tartim: a.plan ? a.plan.next : null,
       gebelik: status,
       uyari: [a.alertDates, a.trendDates, Object.keys(a.behavior)].map((list) => list.length),
@@ -789,6 +1062,8 @@ class Simulation {
       durum: c.status,
       saglik: c.health_status,
       arinma: c.withdrawal ? c.withdrawal.until : null,
+      kesim: c.meat_withdrawal ? c.meat_withdrawal.until : null,
+      agizSutu: c.colostrum ? c.colostrum.until : null,
       tartim: c.weight_plan ? c.weight_plan.next_date : null,
       gebelik: c.pregnancy.status,
       uyari: ['milk_drop', 'milk_trend', 'activity'].map((type) => c.alerts.filter((x) => x.alert_type === type).length),
@@ -799,14 +1074,19 @@ class Simulation {
       `${a.name}: ${diff.map((k) => `${k}: sistem ${JSON.stringify(actual[k])}, defter ${JSON.stringify(expected[k])}`).join('; ')}`);
   }
 
-  // Tüm günlerin kaydı + veritabanı bütünlüğü
+  checkDays(a, c, label) {
+    const actual = c.records.map((r) => [r.record_date, r.milk_liters, r.lying_hours, r.feeding_hours]);
+    const expected = Object.keys(a.days).sort().map((d) => [d, a.days[d].milk ?? null, a.days[d].lying ?? null, a.days[d].feeding ?? null]);
+    this.check('Veri kaybı yok', same(actual, expected), `${label}, ${a.name}: sistemde ${actual.length}, defterde ${expected.length} kayıt var veya değerler farklı`);
+  }
+
+  // Ayrılanlar dahil tüm günlerin kaydı, soy ağacı ve veritabanı bütünlüğü
   async verifyHistory(label) {
     for (const a of this.animals) {
-      const c = (await this.call('GET', '/cows/' + a.id)).b;
-      const actual = c.records.map((r) => [r.record_date, r.milk_liters, r.lying_hours, r.feeding_hours]);
-      const expected = Object.keys(a.days).sort().map((d) => [d, a.days[d].milk ?? null, a.days[d].lying ?? null, a.days[d].feeding ?? null]);
-      this.check('Veri kaybı yok', same(actual, expected), `${label}, ${a.name}: sistemde ${actual.length}, defterde ${expected.length} kayıt var veya değerler farklı`);
+      this.checkDays(a, (await this.call('GET', '/cows/' + a.id)).b, label);
     }
+    for (const a of this.departed) await this.checkDeparted(a, label);
+    for (const a of [...this.animals, ...this.departed]) await this.checkFamily(a);
     const db = new Database(this.dbPath, { readonly: true });
     const integrity = db.pragma('integrity_check', { simple: true });
     const orphans = db.pragma('foreign_key_check').length;
@@ -832,19 +1112,19 @@ class Simulation {
     }
   }
 
-  // meatDays: dişide sistemin tutmadığı kesim arınması; yalnızca simülasyonun defterinde
+  // Dişide süt ve kesim, erkekte yalnızca kesim arınması girilir
   async makeSick(a, { name, days, milk = 1, intake = 1, lying, withdrawalDays, meatDays = withdrawalDays, resolved = 0 }) {
     a.today.changed = true;
     const until = withdrawalDays ? addDays(this.date, withdrawalDays) : null;
-    const key = this.isMale(a) ? 'meat_withdrawal_until' : 'milk_withdrawal_until';
+    const meat = until && (this.isMale(a) ? until : addDays(this.date, meatDays));
     await this.must('POST', `/cows/${a.id}/health`, {
       event_date: this.date, diagnosis: name, treatment: until ? 'Antibiyotik' : 'Destek tedavisi',
-      is_resolved: resolved, is_antibiotic: until ? 1 : 0, ...(until ? { [key]: until } : {}),
+      is_resolved: resolved, is_antibiotic: until ? 1 : 0, ...(until ? { meat_withdrawal_until: meat } : {}),
+      ...(until && !this.isMale(a) ? { milk_withdrawal_until: until } : {}),
     });
     if (until) {
       a.withdrawals.push(until);
-      const meatUntil = addDays(this.date, meatDays);
-      if (!a.meatUntil || meatUntil > a.meatUntil) a.meatUntil = meatUntil;
+      if (!a.meatUntil || meat > a.meatUntil) a.meatUntil = meat;
     }
     if (days) {
       if (a.sick) life.closeSickness(this, a);
@@ -925,7 +1205,8 @@ class Simulation {
         const preg = this.activePregnancy(a);
         return {
           id: a.id, tag: a.tag, name: a.name, gender: a.gender, breed: a.breed, group: a.group,
-          age: life.ageOf(this, a), parity: a.parity, mother: a.mother || null, born: !!a.born, sneaky: a.sneaky < 1,
+          age: life.ageOf(this, a), parity: a.parity, mother: a.dam ? a.dam.name : null,
+          father: a.sire ? (a.sire.animal ? a.sire.animal.name : a.sire.name) : null, born: !!a.born, sneaky: a.sneaky < 1,
           weight: r1(a.trueWeight), sysWeight: a.sysWeight,
           milk: a.today.milk ?? null, lying: a.today.lying ?? null, feeding: a.today.feeding ?? null,
           gate: a.today.gate ?? null, alert: a.today.alert ?? null, behavior: !!a.today.behavior, intake: a.today.intake ?? 1,

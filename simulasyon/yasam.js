@@ -30,7 +30,7 @@ function createStats() {
     openDays: [], calvingIntervals: [], firstCalvingAges: [], gestations: {},
     milkDays: 0, milkTotal: 0, sickCases: 0, sickNoticed: 0,
     behavior: { total: 0, hastalik: 0, kizginlik: 0, dogum: 0, cevre: 0, nedensiz: 0 },
-    heats: 0, heatsWarned: 0,
+    heats: 0, heatsWarned: 0, heatLabels: { total: 0, correct: 0 }, watchAlerts: 0, herdAlerts: 0, sickHigh: 0,
   };
 }
 
@@ -54,7 +54,7 @@ function initAnimal(sim, a) {
 
   // Başlangıçtaki gebelik (sisteme aynı gün girilir)
   if (a.due) {
-    const since = sim.dayDate(a.due - 280);
+    const since = sim.dayDate(a.due - M.EXPECTED_GESTATION[a.breed]);
     a.embryo = { since, lossDate: null, twins: false, calveDate: null };
     if (a.calveOn !== Infinity) {
       const natural = sim.addDays(since, gestationLength(sim, a, false));
@@ -201,6 +201,14 @@ async function recordOutcome(sim, a, service, result) {
   if (service.firstAfterCalving) { s.first.services++; s.first.conceptions += hit; }
 }
 
+// Sperma kodları uydurmadır. Aynı ırktan ineklerin bir kısmında (kendi kızı değilse) sürüdeki boğa kullanılır.
+// Seçim rastgele üreticiyi kullanmaz, böylece gebelik sonuçlarını değiştirmez.
+function chooseSire(sim, a) {
+  const bull = sim.byRole('boga');
+  if (bull && bull.breed === a.breed && (a.id + sim.day) % 2 && !(a.sire && a.sire.animal === bull)) return { animal: bull };
+  return { name: `Sperma ${a.breed.slice(0, 3).toUpperCase()}-${1 + ((a.id + sim.day) % 3)}` };
+}
+
 async function inseminate(sim, a) {
   const previous = lastService(a);
   if (previous && previous.result === null) await recordOutcome(sim, a, previous, 0); // yeniden kızgınlık = tutmamış
@@ -211,12 +219,15 @@ async function inseminate(sim, a) {
   }
 
   const attempt = !previous || previous.calved ? 1 : previous.attempt + 1;
-  const record = await sim.must('POST', '/reproduction', { cow_id: a.id, insemination_date: sim.date });
-  const due = sim.addDays(sim.date, 280);
+  const sire = chooseSire(sim, a);
+  const record = await sim.must('POST', '/reproduction', {
+    cow_id: a.id, insemination_date: sim.date, ...sim.sireForm('sire', sire),
+  });
+  const due = sim.addDays(sim.date, M.EXPECTED_GESTATION[a.breed]);
   sim.check('Üreme hesabı', record.attempt_number === attempt && record.expected_calving_date === due,
     `${a.name}: ${record.attempt_number}. deneme ve ${record.expected_calving_date}; olması gereken ${attempt}. deneme ve ${due}`);
   a.inseminations.push({
-    id: record.id, date: sim.date, due, result: null, calved: null, attempt,
+    id: record.id, date: sim.date, due, result: null, calved: null, attempt, sire,
     kind: a.parity === 0 ? 'heifer' : 'cow',
     firstAfterCalving: a.parity > 0 && attempt === 1,
   });
@@ -309,8 +320,12 @@ async function calve(sim, a, service) {
   const { embryo } = a;
   const first = a.parity === 0;
   const diff = sim.daysBetween(service.due, sim.date);
-  await sim.must('PUT', `/reproduction/${service.id}/calving`, { actual_calving_date: sim.date });
   service.calved = sim.date;
+  a.milkStart = a.milkLog.length;
+  // Simülasyondan önceki tohumlamanın boğası doğum kaydında girilir
+  const sireUpdate = service.sire ? null : { name: 'Sperma ESKİ-1' };
+  if (sireUpdate) service.sire = sireUpdate;
+  const calves = [];
 
   // Karne: yalnızca hem tohumlaması hem doğumu simülasyonda olanlar (satın alınan ve başlangıçtaki gebelikler hariç)
   if (!service.preexisting && !embryo.twins) {
@@ -344,38 +359,55 @@ async function calve(sim, a, service) {
       continue;
     }
     const sterile = mixed && gender === 'female' && sim.random() < REPRO.freemartin;
-    await addCalf(sim, a, gender, { twin: embryo.twins, sterile });
+    calves.push(newCalf(sim, a, gender, { twin: embryo.twins, sterile, sire: service.sire }));
   }
+
+  // Buzağılar çoğunlukla doğum kaydıyla, bazen de sonradan "Yavru Ekle" ile eklenir
+  const separately = sim.day % 5 === 0;
+  const result = await sim.must('PUT', `/reproduction/${service.id}/calving`, {
+    actual_calving_date: sim.date,
+    ...(sireUpdate ? sim.sireForm('sire', sireUpdate) : {}),
+    calves: separately ? [] : calves.map((calf) => sim.animalForm(calf)),
+  });
+  for (const [i, calf] of calves.entries()) {
+    await sim.registerAnimal(calf, separately ? await sim.must('POST', '/cows', sim.animalForm(calf)) : result.calves[i]);
+    await checkNewCalf(sim, a, calf);
+  }
+  await sim.checkFamily(a);
   observeBreedGestation(sim);
 }
 
-// Uygulama doğum kaydedilince buzağıyı kendisi eklemez; çiftçi yeni hayvan olarak ekler
-async function addCalf(sim, mother, gender, { twin, sterile }) {
+function newCalf(sim, mother, gender, { twin, sterile, sire }) {
   const breed = BREEDS[mother.breed];
   const weight = normal(sim.random, breed.birth + (gender === 'male' ? 1.5 : -1.5) - (twin ? 6 : 0), breed.birth * 0.1);
-  const calf = await sim.addAnimal({
+  return sim.createAnimal({
     name: newName(sim, gender), breed: mother.breed, gender, group: 'buzagi', ageDays: 0, born: true,
-    weight: r1(clamp(weight, breed.birth * 0.6, breed.birth * 1.35)), mother: mother.name, sterile,
+    weight: r1(clamp(weight, breed.birth * 0.6, breed.birth * 1.35)), dam: mother, sire, sterile,
     // Süt kapasitesinin yarısı anneden, yarısı ırk ortalamasından + doğal değişkenlik
     peak: gender === 'female' ? ((mother.peak + breed.peak) / 2) * clamp(normal(sim.random, 1, 0.08), 0.8, 1.2) : undefined,
   });
+}
+
+async function checkNewCalf(sim, mother, calf) {
+  const { gender } = calf;
   const shown = (await sim.call('GET', '/cows/' + calf.id)).b;
-  sim.check('Yeni doğan buzağı', shown.status === 'calf' && shown.is_calf === true && shown.age_days === 0,
-    `${calf.name}: durum ${shown.status}, yaş ${shown.age_days}`);
+  const [firstWeight] = shown.weight_history;
+  sim.check('Yeni doğan buzağı', shown.status === 'calf' && shown.is_calf === true && shown.age_days === 0 && shown.breed === mother.breed
+    && firstWeight.weight_kg === calf.weight && firstWeight.weighed_date === sim.date,
+  `${calf.name}: durum ${shown.status}, yaş ${shown.age_days}, ırk ${shown.breed}, ilk tartım ${JSON.stringify(firstWeight)}`);
+  await sim.checkFamily(calf);
   sim.event('olay', gender === 'male' ? '🐂' : '🐄',
     `${mother.name} ineğinin ${gender === 'male' ? 'erkek' : 'dişi'} buzağısı ${calf.name} (${calf.weight} kg, ${calf.tag}) sürüye eklendi`);
-  sim.observe('buzagiElle', 'Doğum kaydı buzağıyı otomatik eklemiyor',
-    `${sim.stats.born - sim.stats.stillborn} canlı buzağının her biri doğumdan sonra ayrıca "Yeni İnek" formundan eklendi. Sistemde anne bilgisi de tutulmuyor.`,
-    'Doğum kaydında buzağının küpe numarası, cinsiyeti ve kilosu sorulsun; buzağı annesine bağlı olarak eklensin.');
 }
 
 function observeBreedGestation(sim) {
   for (const [breed, list] of Object.entries(sim.stats.gestations)) {
     const average = list.reduce((x, y) => x + y, 0) / list.length;
-    if (list.length < 2 || Math.abs(average - 280) < 5) continue;
-    sim.observe('irkGebelik', 'Beklenen doğum tarihi ırka göre değişmiyor',
-      `${breed} ineklerde simülasyondaki ${list.length} gebelik ortalama ${r1(average)} gün sürdü (modelde bu ırk için yaklaşık ${BREEDS[breed].gestation[1]} gün kullanılıyor). Sistem her ırkta 280 gün hesapladığı için doğum ve kuruya ayırma bildirimleri yaklaşık ${Math.round(average - 280)} gün erken geldi.`,
-      'Gebelik süresi ırka göre ayarlanabilsin.');
+    const used = M.EXPECTED_GESTATION[breed];
+    if (list.length < 5) continue; // birkaç doğumda fark şanstan da olabilir
+    sim.observeWhile(Math.abs(average - used) >= 5, 'irkGebelik-' + breed, 'Beklenen doğum tarihi gerçekleşenden uzak',
+      `${breed} ineklerde simülasyondaki ${list.length} gebelik ortalama ${r1(average)} gün sürdü (modelde bu ırk için yaklaşık ${BREEDS[breed].gestation[1]} gün kullanılıyor). Sistem ${used} gün kullandı, ortalama fark ${r1(average - used)} gün.`,
+      'Daha çok doğum kaydı birikince bu ırkın gebelik süresi yeniden değerlendirilsin.');
   }
 }
 
@@ -429,26 +461,19 @@ async function health(sim, a) {
 }
 
 // ---- Sürüden ayrılma ----
-async function remove(sim, a, { icon, text, sold = false }) {
+// type: sold | dead | slaughtered
+async function remove(sim, a, { icon, text, type = 'dead' }) {
   closeSickness(sim, a);
-  if (sold) sim.stats.sold++;
+  if (type !== 'dead') sim.stats.sold++;
   else {
     sim.stats.deaths++;
     if (a.born && ageOf(sim, a) < 60) sim.stats.calfDeaths++;
   }
   sim.event('olay', icon, text);
-  const lost = a.inseminations.length;
-  await sim.deleteAnimal(a);
-
-  if (lost) {
-    sim.lostServices = (sim.lostServices || 0) + lost;
-    sim.observe('gecmisSiliniyor', 'Ölen veya satılan hayvanın geçmişi de siliniyor',
-      `Uygulamada hayvanı sürüden çıkarmanın tek yolu kaydını silmek. Bu yüzden şimdiye kadar ${sim.lostServices} tohumlama kaydı kayboldu ve çiftliğin gebelik oranı artık bu hayvanları içermiyor. Süt, sağlık ve tartım geçmişleri de silindi.`,
-      'Silmek yerine "satıldı", "öldü" veya "kesildi" olarak arşivlensin; geçmiş ve istatistikler korunsun.');
-  }
+  await sim.leaveHerd(a, type);
 }
 
-const readyForSale = (sim, a) => !a.sick && !sim.activeWithdrawal(a) && !(a.meatUntil && a.meatUntil >= sim.date);
+const readyForSale = (sim, a) => !a.sick && !sim.activeWithdrawal(a) && !sim.meatWithdrawal(a);
 
 function saleReason(sim, a) {
   const age = ageOf(sim, a);
@@ -477,27 +502,31 @@ function saleReason(sim, a) {
 async function departures(sim, a) {
   const age = ageOf(sim, a);
   if (a.fatalDay != null && sim.day >= a.fatalDay) {
-    await remove(sim, a, { icon: '🕊️', text: `${a.name} öldü${a.sick ? ` (${a.sick.name})` : ''}, kaydı silindi` });
+    await remove(sim, a, { icon: '🕊️', text: `${a.name} öldü${a.sick ? ` (${a.sick.name})` : ''}, kayıtları saklandı` });
     return;
   }
   if (isProtected(sim, a)) return;
   const yearly = age < 180 ? HERD_RULES.calfDeathPerYear : HERD_RULES.adultDeathPerYear;
   if (sim.random() < yearly / 365) {
-    await remove(sim, a, { icon: '🕊️', text: `${a.name} öldü (kaza veya ani ölüm), kaydı silindi` });
+    await remove(sim, a, { icon: '🕊️', text: `${a.name} öldü (kaza veya ani ölüm), kayıtları saklandı` });
     return;
   }
   const reason = saleReason(sim, a);
   if (!reason) return;
   if (!readyForSale(sim, a)) {
-    if (isFemale(a) && a.meatUntil >= sim.date && !sim.activeWithdrawal(a)) {
-      sim.observe('kesimArinma', 'Dişilerde kesim (et) arınma süresi tutulmuyor',
-        `${a.name} satılacaktı ve sistemde aktif arınma görünmüyordu, çünkü dişide yalnızca süt arınması kaydediliyor. Simülasyonun kendi defterine göre kesim arınması ${a.meatUntil} gününe kadar sürüyordu, bu yüzden satış bekletildi.`,
-        'Dişilerde süt arınmasına ek olarak kesim arınması da girilsin ve iki uyarı ayrı gösterilsin.');
+    if (sim.meatWithdrawal(a)) {
+      // Süt arınması bitmiş olsa da kesim arınması sürerken onaysız satış kabul edilmemeli
+      const res = await sim.call('PUT', `/cows/${a.id}/exit`, { exit_type: 'slaughtered' });
+      sim.check('Arınmada satış onayı', res.s === 409 && res.b.requiresConfirmation === true, `${a.name}: onay istenmedi (${res.s})`);
     }
     return;
   }
   if (a.group !== 'besi') sim.stats.culled++;
-  await remove(sim, a, { icon: '🚚', sold: true, text: `${a.name} satıldı (${Math.round(a.trueWeight)} kg): ${reason}` });
+  const slaughter = a.group === 'besi' && a.id % 2 === 0;
+  await remove(sim, a, {
+    icon: slaughter ? '🥩' : '🚚', type: slaughter ? 'slaughtered' : 'sold',
+    text: `${a.name} ${slaughter ? 'kesildi' : 'satıldı'} (${Math.round(a.trueWeight)} kg): ${reason}`,
+  });
 }
 
 async function purchases(sim) {
@@ -547,6 +576,7 @@ function closeSickness(sim, a) {
   if (!a.sick) return;
   sim.stats.sickCases++;
   if (a.sick.noticed) sim.stats.sickNoticed++;
+  if (a.sick.highAlert) sim.stats.sickHigh++;
   a.lastSickDay = sim.day;
 }
 
@@ -584,9 +614,12 @@ function report(sim) {
     ['Ölü doğum', rate(s.stillborn, s.born), '%', s.born, 'Yaklaşık %4'],
     ['60 günden önce buzağı ölümü', rate(s.calfDeaths, s.calfDeaths + s.weaned), '%', s.calfDeaths + s.weaned, '%5 (ABD, dişi buzağılar)'],
     ['Sağılan inek başına günlük süt', s.milkDays ? r1(s.milkTotal / s.milkDays) : null, 'L', null, 'Yaklaşık 21,5 (Koçaş, Holstein)'],
-    ['Satılan / ölen / satın alınan', `${s.sold} / ${s.deaths} / ${s.bought}`, '', null, '—'],
+    ['Satılan veya kesilen / ölen / satın alınan', `${s.sold} / ${s.deaths} / ${s.bought}`, '', null, '—'],
     ['Uyarı verilen hastalık', rate(s.sickNoticed, s.sickCases), '%', s.sickCases, '—'],
-    ['Nedensiz davranış uyarısı', rate(s.behavior.nedensiz, s.behavior.total), '%', s.behavior.total, 'Düşük olmalı'],
+    ['Önemli davranış uyarısı verilen hastalık', rate(s.sickHigh, s.sickCases), '%', s.sickCases, '—'],
+    ['Hayvana özel önemli davranış uyarısında nedensizlik', rate(s.behavior.nedensiz, s.behavior.total), '%', s.behavior.total, 'Düşük olmalı'],
+    ['"Olası kızgınlık" etiketinin doğruluğu', rate(s.heatLabels.correct, s.heatLabels.total), '%', s.heatLabels.total, 'Yüksek olmalı'],
+    ['Takipte / sürü geneli grubunda gösterilen', `${s.watchAlerts} / ${s.herdAlerts}`, 'uyarı', null, '—'],
   ].map(([name, value, unit, n, reference]) => ({ name, value, unit, n, reference }));
 }
 

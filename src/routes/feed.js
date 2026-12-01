@@ -1,7 +1,8 @@
-// Yem rasyonu uçları: sağmal / kuru dönem / besi karışımları + hayvan başı ve sürü geneli yem planı.
+// Yem rasyonu uçları: sağmal / kuru dönem / düve / besi karışımları + hayvan başı ve sürü geneli yem planı.
 const express = require('express');
 const db = require('../db');
-const { feedForCow, getRation, getRations, RATION_LABELS, DM_MIN_PERCENT, DM_MAX_PERCENT } = require('../services/feedCalc');
+const { feedForCow, getRation, getRations, RATION_LABELS, CUSTOM_ONLY, DM_MIN_PERCENT, DM_MAX_PERCENT } = require('../services/feedCalc');
+const { requireInHerd } = require('../services/animalStatus');
 const { fail, handle, isEmpty, toNumber } = require('../utils/http');
 
 const router = express.Router();
@@ -13,13 +14,13 @@ function rationType(value) {
   return type;
 }
 
-// Rasyon bileşenlerini listele (?type=lactating | dry | fattening)
+// Rasyon bileşenlerini listele (?type=lactating | dry | heifer | fattening)
 router.get('/ingredients', handle((req, res) => {
   res.json({ ...getRation(rationType(req.query.type)), dm_min_percent: DM_MIN_PERCENT, dm_max_percent: DM_MAX_PERCENT });
 }));
 
 // Rasyonu tümüyle kaydet (liste olarak gönderilir, aynı türdeki eskisinin yerine geçer).
-// Besi ve kuru dönem rasyonu boş listeyle silinebilir.
+// Sağmal dışındaki rasyonlar boş listeyle silinebilir.
 router.put('/ingredients', handle((req, res) => {
   const type = rationType(req.body.type);
   const list = Array.isArray(req.body.ingredients) ? req.body.ingredients : null;
@@ -40,14 +41,14 @@ router.put('/ingredients', handle((req, res) => {
     fail(400, `Karışım payları toplamı %100 olmalı (şu an %${Math.round(total * 10) / 10})`);
   }
 
-  // Sağmalda oran süt veriminden hesaplanır; besi ve kuru dönemde girilir
+  // Sağmalda oran süt veriminden hesaplanır; diğerlerinde girilir
   let dmPercent = null;
   if (type !== 'lactating' && clean.length && !isEmpty(req.body.dm_percent)) {
     dmPercent = toNumber(req.body.dm_percent);
     if (!(dmPercent >= 1 && dmPercent <= 4)) fail(400, 'Günlük kuru madde, canlı ağırlığın %1–4 arasında olmalı');
   }
-  if (type === 'dry' && clean.length && dmPercent === null) {
-    fail(400, 'Kuru dönem için veterinerin belirttiği günlük kuru madde oranını girin');
+  if (CUSTOM_ONLY.includes(type) && clean.length && dmPercent === null) {
+    fail(400, `${RATION_LABELS[type]} için uzmanınızın belirttiği günlük kuru madde oranını girin`);
   }
 
   db.transaction(() => {
@@ -68,15 +69,14 @@ router.put('/ingredients', handle((req, res) => {
 
 // Tek hayvan için günlük yem planı
 router.get('/cow/:id', handle((req, res) => {
-  const cow = db.prepare('SELECT * FROM cows WHERE id = ?').get(req.params.id);
-  if (!cow) fail(404, 'İnek bulunamadı');
+  const cow = requireInHerd(db.prepare('SELECT * FROM cows WHERE id = ?').get(req.params.id));
   res.json({ gender: cow.gender, ...feedForCow(cow) });
 }));
 
 // Sürü geneli: her hayvan için kendi rasyonuyla plan + besin bazında günlük toplam
 router.get('/plan', handle((req, res) => {
   const rations = getRations();
-  const cows = db.prepare('SELECT * FROM cows ORDER BY tag_number').all();
+  const cows = db.prepare('SELECT * FROM cows WHERE exit_type IS NULL ORDER BY tag_number').all();
 
   // Aynı besin birden çok rasyonda olabilir; toplam, besin adına göre tutulur
   const totals = new Map(rations.lactating.ingredients.map((i) => [i.name, { dm_kg: 0, fresh_kg: 0 }]));

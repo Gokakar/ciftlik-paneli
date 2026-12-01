@@ -1,9 +1,11 @@
 // Periyodik aşı takibi. Her inek + aşı için tek satır tutulur: son yapılan ve sıradaki tarih.
 const db = require('../db');
+const { requireInHerd } = require('./animalStatus');
 const { isValidDate, requirePastDate } = require('../utils/dates');
 const { fail } = require('../utils/http');
 
 const getOne = (id) => db.prepare('SELECT * FROM vaccinations WHERE id = ?').get(id);
+const requireCow = (id) => requireInHerd(db.prepare('SELECT * FROM cows WHERE id = ?').get(id));
 const normalize = (s) => s.trim().toLocaleLowerCase('tr');
 
 function listForCow(cowId) {
@@ -22,8 +24,7 @@ function parseDates(body) {
 }
 
 function createVaccination(body) {
-  const cow = db.prepare('SELECT id FROM cows WHERE id = ?').get(Number(body.cow_id));
-  if (!cow) fail(404, 'İnek bulunamadı');
+  const cow = requireCow(Number(body.cow_id));
   const name = typeof body.vaccine_name === 'string' ? body.vaccine_name.trim() : '';
   if (!name) fail(400, 'Aşı adı zorunludur');
   const { last, next } = parseDates(body);
@@ -44,6 +45,7 @@ function createVaccination(body) {
 function markAdministered(id, body) {
   const rec = getOne(id);
   if (!rec) fail(404, 'Aşı kaydı bulunamadı');
+  requireCow(rec.cow_id);
   const { last, next } = parseDates(body);
   if (!last) fail(400, 'Aşının yapıldığı tarih zorunludur');
   db.prepare('UPDATE vaccinations SET last_administered_date = ?, next_due_date = ? WHERE id = ?').run(
