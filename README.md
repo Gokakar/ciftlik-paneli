@@ -41,12 +41,23 @@ npm start                   # http://localhost:3000
 
 > API anahtarı olmadan da panel çalışır; yalnızca AI raporu yerine ham veri gösterilir.
 
+## Erişim ve Güvenlik
+
+- **Panel:** `.env` içinde `PANEL_PASSWORD` yoksa panel yalnızca sunucunun çalıştığı bilgisayardan açılır.
+  Şifre yazılırsa her cihazdan şifreyle girilir. Oturum 30 gün sürer, şifre değişince kapanır. Art arda 5 hatalı denemede giriş 1 dakika bekletilir.
+- **Cihazlar:** sensör ve sağım kapısı uçları `DEVICE_API_KEY` ile çağrılır (`X-Api-Key` başlığı). Anahtar yoksa bu uçlar
+  yalnızca sunucunun bilgisayarından çağrılabilir. Panele giriş yapmış kullanıcı da bu uçları kullanabilir (Sağım Kapısı Testi).
+- Bağlantı şifrelenmez (HTTP). Paneli yalnızca çiftliğin kendi ağında kullanın, internete açmayın.
+- Yapay zeka raporu gösterilmeden önce temizlenir (DOMPurify). Hata veren rapor panelden yeniden istenebilir;
+  sunucu kapanırken yarım kalan raporlar açılışta yeniden hazırlanır (okunmuş uyarılar hariç).
+
 ## Mimari
 
 ```
 1546/
 ├── src/
 │   ├── server.js              # Express giriş noktası
+│   ├── auth.js                # Panel şifresi ve cihaz anahtarı
 │   ├── db.js                  # SQLite bağlantısı + şema kurulumu
 │   ├── schema.sql             # Tablolar ve ilişkiler
 │   ├── seed.js                # Örnek veri
@@ -164,8 +175,9 @@ Birçok cihaz aynı saniyede bağlanmamalıdır: mümkünse ortak bir ağ geçid
 - Küpe erkek hayvana aitse `DIVERT_MILK` (yanlış okuma veya kayıt hatası olabilir).
 - Küpe sürüden ayrılmış bir hayvana aitse `DIVERT_MILK`.
 - Küpe kayıtlı değilse 404 ve `DIVERT_MILK`. Cihaz yanıt alamazsa da sütü ayırmalıdır.
+- Anahtar eksik veya yanlışsa 401 ve `DIVERT_MILK`.
 
-> Bu uçlarda kimlik doğrulama yoktur. Gerçek cihaz bağlamadan önce API anahtarı eklenmeli ve panel internete açılmamalıdır.
+> Cihazlar her istekte `X-Api-Key: <DEVICE_API_KEY>` başlığını gönderir (bkz. Erişim ve Güvenlik). Panel internete açılmamalıdır.
 
 ## Uyarı Mantığı Nasıl Çalışır?
 

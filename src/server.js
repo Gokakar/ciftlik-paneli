@@ -5,7 +5,8 @@ const express = require('express');
 
 const cowsRouter = require('./routes/cows');
 const dailyRouter = require('./routes/dailyRecords');
-const { LOOKBACK_DAYS, DROP_THRESHOLD } = require('./services/milkAnalysis');
+const { LOOKBACK_DAYS, DROP_THRESHOLD, resumePendingReports } = require('./services/milkAnalysis');
+const auth = require('./auth');
 const { CALF_AGE_DAYS } = require('./services/animalStatus');
 const { COLOSTRUM_DAYS } = require('./services/calving');
 const { refreshDueDates } = require('./services/reproduction');
@@ -14,6 +15,12 @@ const { MILK_MAX_LITERS } = require('./routes/dailyRecords');
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Erişim denetimi (bkz. auth.js): giriş uçları herkese açık, cihaz uçları anahtarla, diğerleri panel oturumuyla
+app.use('/api/auth', auth.router);
+app.use('/api/milking-gate', auth.requireDevice, require('./routes/milkingGate'));
+app.use('/api/sensors', auth.requireDevice, require('./routes/sensors'));
+app.use('/api', auth.requirePanel);
 
 // Panel yapılandırmasını (eşik değerleri, AI durumu) istemciye bildir
 app.get('/api/config', (req, res) => {
@@ -38,16 +45,21 @@ app.use('/api/tasks', require('./routes/tasks'));
 app.use('/api/weights', require('./routes/weights'));
 app.use('/api/composition', require('./routes/bodyComposition'));
 app.use('/api/notifications', require('./routes/notifications'));
-app.use('/api/milking-gate', require('./routes/milkingGate'));
-app.use('/api/sensors', require('./routes/sensors'));
 
 refreshDueDates(); // eski kayıtlarda beklenen doğum tarihleri ırka göre güncellensin
+resumePendingReports(); // kapanma sırasında yarım kalan yapay zeka raporları yeniden hazırlansın
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`🐄 Çiftlik paneli çalışıyor:  http://localhost:${PORT}`);
   console.log(
     `   Uyarı eşiği: %${Math.round(DROP_THRESHOLD * 100)} düşüş, ${LOOKBACK_DAYS} günlük ortalamaya göre`
+  );
+  console.log(
+    `   Panel erişimi: ${auth.PANEL_PASSWORD ? 'şifreyle, her cihazdan' : 'yalnızca bu bilgisayardan (başka cihaz için .env içine PANEL_PASSWORD ekleyin)'}`
+  );
+  console.log(
+    `   Cihaz uçları: ${auth.DEVICE_API_KEY ? 'X-Api-Key anahtarıyla' : 'yalnızca bu bilgisayardan (.env içinde DEVICE_API_KEY yok)'}`
   );
   console.log(
     `   Yapay zeka: ${process.env.ANTHROPIC_API_KEY ? 'aktif (' + (process.env.ANTHROPIC_MODEL || 'claude-opus-4-8') + ')' : 'devre dışı — ANTHROPIC_API_KEY yok'}`

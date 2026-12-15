@@ -103,6 +103,12 @@ body[data-view='home'] .search, .detail-open .search { display: none; }
   body[data-view='home'] .search, .detail-open .search { display: block; }
 }
 
+/* ---- Giriş ekranı ---- */
+.login-screen { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 1rem; background: var(--bg); }
+.login-card { width: min(22rem, 100%); padding: 1.5rem; }
+.login-card .brand { display: flex; align-items: center; gap: .75rem; font-weight: 700; line-height: 1.25; }
+.login-card .brand-mark { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: 12px; background: #e9f4d9; font-size: 1.5rem; }
+
 /* ---- Kartlar, düğmeler, alanlar ---- */
 .card {
   background: var(--surface);

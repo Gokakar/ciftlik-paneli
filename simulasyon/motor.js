@@ -121,8 +121,12 @@ class Simulation {
     this.server = fork(path.join(this.root, 'src', 'server.js'), [], {
       cwd: this.root,
       execArgv: ['-r', path.join(__dirname, 'saat.js')],
-      // Boş anahtar: simülasyon ücretli yapay zeka isteği göndermez
-      env: { ...process.env, DB_PATH: this.dbPath, PORT: String(this.port), SIM_DATE: this.date, ANTHROPIC_API_KEY: '', COLOSTRUM_DAYS: String(COLOSTRUM_DAYS) },
+      // Boş anahtar: simülasyon ücretli yapay zeka isteği göndermez.
+      // Şifre ve cihaz anahtarı boş: sanal sunucu yalnızca bu bilgisayardan çağrılır, .env'deki değerler kullanılmaz.
+      env: {
+        ...process.env, DB_PATH: this.dbPath, PORT: String(this.port), SIM_DATE: this.date, ANTHROPIC_API_KEY: '',
+        PANEL_PASSWORD: '', DEVICE_API_KEY: '', COLOSTRUM_DAYS: String(COLOSTRUM_DAYS),
+      },
       silent: true,
     });
     this.serverErrors = '';

@@ -9,6 +9,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body data-view="home">
@@ -22,8 +23,7 @@
         <button data-icon="tree" onclick="openFamilyTree()">Soy Ağacı</button>
         <button id="feedBtn" data-icon="feed" onclick="openFeedRation()">Yem Rasyonu</button>
       </nav>
-      <p class="sidebar-foot" id="configLine">Yükleniyor…</p>
-    </aside>
+      <p class="sidebar-foot" id="configLine">Yükleniyor…</p>    </aside>
 
     <div class="main">
       <header class="topbar">
@@ -37,6 +37,7 @@
             oninput="onSearch(this.value)" onkeydown="onSearchKey(event)" />
         </label>
         <button id="notifyBtn" onclick="toggleNotifications()" class="btn btn-icon" data-icon="bell"></button>
+        <button id="logoutBtn" onclick="logout()" class="btn btn-icon" data-icon="exit" aria-label="Çıkış yap" title="Çıkış yap" hidden></button>
         <button id="addCowBtn" onclick="openAddCow()" class="btn btn-primary" data-icon="plus"><span class="hidden sm:inline">Yeni Hayvan</span><span class="sm:hidden">Ekle</span></button>
       </header>
 
@@ -126,6 +127,17 @@
     </div>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
+
+  <!-- Giriş ekranı: PANEL_PASSWORD tanımlıysa oturum açılana kadar gösterilir -->
+  <div id="loginScreen" class="login-screen" hidden>
+    <form class="card login-card" onsubmit="login(event)">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">🐄</span><span>Büyükbaş<br />Çiftlik Paneli</span></div>
+      <label for="loginPassword" class="block text-sm font-semibold mt-4 mb-1">Panel şifresi</label>
+      <input id="loginPassword" type="password" class="input w-full" autocomplete="current-password" required />
+      <p id="loginError" hidden role="alert" class="text-red-700 text-sm mt-2"></p>
+      <button type="submit" class="btn btn-primary w-full mt-4">Giriş yap</button>
+    </form>
+  </div>
 
   <script src="ui.js"></script>
   <script src="home.js"></script>

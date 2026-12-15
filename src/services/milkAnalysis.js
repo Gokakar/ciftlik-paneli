@@ -15,6 +15,7 @@ const { getMilkWithdrawal, getMeatWithdrawal } = require('./milkWithdrawal');
 const { getStatus, pregnancyDays, canBeInHeat } = require('./reproduction');
 const { getHistory } = require('./weights');
 const { addDays } = require('../utils/dates');
+const { fail } = require('../utils/http');
 
 // Ortalama kaç güne bakılacak ve hangi eşikte uyarı verilecek (ortam değişkeninden ayarlanabilir)
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 7);
@@ -243,12 +244,46 @@ function writeAiReport(alertId) {
     "UPDATE alerts SET ai_report = ?, ai_status = ? WHERE id = ? AND details IS ? AND ai_status = 'bekliyor'"
   );
 
-  generateReport(buildCowContext(alert.cow_id, alert))
+  return generateReport(buildCowContext(alert.cow_id, alert))
     .then((report) => save.run(report, 'hazir', alertId, alert.details))
     .catch((err) => {
       console.error('AI rapor hatası:', err.message);
       save.run('Rapor üretilemedi: ' + err.message, 'hata', alertId, alert.details);
     });
+}
+
+// Sunucu açılışında: kapanma sırasında yarım kalan raporları sırayla yeniden hazırlar.
+// Okunmuş veya sürüden ayrılan hayvanın uyarısı için ücretli istek gönderilmez.
+async function resumePendingReports() {
+  const ids = db
+    .prepare(
+      `SELECT a.id FROM alerts a JOIN cows c ON c.id = a.cow_id
+       WHERE a.ai_status = 'bekliyor' AND a.is_read = 0 AND c.exit_type IS NULL ORDER BY a.id`
+    )
+    .all()
+    .map((r) => r.id);
+  db.prepare(
+    `UPDATE alerts SET ai_status = 'hata', ai_report = 'Rapor yarım kaldı. Gerekirse yeniden deneyin.'
+     WHERE ai_status = 'bekliyor' AND id NOT IN (SELECT value FROM json_each(?))`
+  ).run(JSON.stringify(ids));
+  if (ids.length) console.log(`   Yarım kalan ${ids.length} yapay zeka raporu yeniden hazırlanıyor`);
+  for (const id of ids) {
+    try {
+      await writeAiReport(id);
+    } catch (err) {
+      console.error('AI rapor hatası:', err.message);
+    }
+  }
+}
+
+/** Hata veren raporu yeniden ister. Yalnızca "hata" durumundaki önemli uyarılarda çalışır. */
+function retryReport(alertId) {
+  const alert = getAlert(alertId);
+  if (!alert) fail(404, 'Uyarı bulunamadı');
+  if (alert.ai_status !== 'hata' || !needsReport(alert)) fail(409, 'Bu uyarının raporu yeniden istenemez');
+  db.prepare("UPDATE alerts SET ai_status = 'bekliyor', ai_report = NULL WHERE id = ? AND ai_status = 'hata'").run(alertId);
+  triggerAiReport(alertId);
+  return getAlert(alertId);
 }
 
 // AI'a gönderilecek bağlam: uyarı, profil, son veriler, davranış sapmaları, sağlık, arınma, gebelik, yem.
@@ -294,6 +329,8 @@ function buildCowContext(cowId, alert) {
 }
 
 module.exports = {
+  resumePendingReports,
+  retryReport,
   evaluateMilkDrop,
   evaluateMilkTrend,
   evaluateActivity,

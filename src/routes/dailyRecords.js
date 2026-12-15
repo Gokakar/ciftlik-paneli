@@ -1,7 +1,7 @@
 // Günlük veri girişi ve uyarı listeleme uçları.
 const express = require('express');
 const db = require('../db');
-const { evaluateMilkDrop, evaluateMilkTrend } = require('../services/milkAnalysis');
+const { evaluateMilkDrop, evaluateMilkTrend, retryReport } = require('../services/milkAnalysis');
 const { isCalf, currentStatus, requireInHerd } = require('../services/animalStatus');
 const openAlerts = require('../services/openAlerts');
 const { requirePastDate } = require('../utils/dates');
@@ -79,6 +79,11 @@ router.post('/alerts/read', handle((req, res) => {
   if (!Array.isArray(ids) || !ids.every(Number.isInteger)) fail(400, 'ids bir sayı listesi olmalı');
   openAlerts.markRead(ids);
   res.json({ ok: true });
+}));
+
+// Hata veren yapay zeka raporunu yeniden iste
+router.post('/alerts/:id/retry', handle((req, res) => {
+  res.json(retryReport(Number(req.params.id)));
 }));
 
 // Bir uyarının güncel halini getir (AI raporu hazır mı diye yoklamak için)

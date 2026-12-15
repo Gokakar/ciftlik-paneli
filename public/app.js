@@ -1,13 +1,52 @@
 // Çiftlik paneli — istemci mantığı (vanilla JS).
 const api = {
-  async get(url) { const r = await fetch(url); if (!r.ok) throw new Error((await r.json()).error || r.statusText); return r.json(); },
+  async get(url) {
+    const r = await fetch(url);
+    if (!r.ok) {
+      const data = await r.json().catch(() => null);
+      if (data && data.loginRequired) showLogin();
+      throw new Error((data && data.error) || r.statusText);
+    }
+    return r.json();
+  },
   async send(method, url, body) {
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = r.status === 204 ? null : await r.json();
-    if (!r.ok) throw Object.assign(new Error((data && data.error) || r.statusText), { data });
+    const data = r.status === 204 ? null : await r.json().catch(() => null);
+    if (!r.ok) {
+      if (data && data.loginRequired) showLogin();
+      throw Object.assign(new Error((data && data.error) || r.statusText), { data });
+    }
     return data;
   },
 };
+
+// ---- Giriş (yalnızca .env'de PANEL_PASSWORD varsa) ----
+function showLogin() {
+  const screen = document.getElementById('loginScreen');
+  if (!screen.hidden) return;
+  screen.hidden = false;
+  document.getElementById('loginPassword').focus();
+}
+
+async function login(event) {
+  event.preventDefault();
+  const input = document.getElementById('loginPassword');
+  const error = document.getElementById('loginError');
+  error.hidden = true;
+  try {
+    await api.send('POST', '/api/auth/login', { password: input.value });
+    location.reload(); // panel baştan, oturumla yüklenir
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+    input.select();
+  }
+}
+
+async function logout() {
+  await api.send('POST', '/api/auth/logout', {}).catch(() => {});
+  location.reload();
+}
 
 let CONFIG = { dropThresholdPercent: 15, lookbackDays: 7, calfAgeDays: 180, milkMaxLiters: 80, aiEnabled: false };
 let selectedCowId = null;
@@ -31,6 +70,9 @@ init().catch((e) => {
   box.hidden = false;
 });
 async function init() {
+  const access = await api.get('/api/auth');
+  document.getElementById('logoutBtn').hidden = !access.passwordEnabled || !access.allowed;
+  if (access.passwordEnabled && !access.allowed) return showLogin();
   CONFIG = await api.get('/api/config');
   document.getElementById('configLine').textContent =
     `Süt %${CONFIG.dropThresholdPercent} veya daha fazla düşerse uyarı verilir. Yapay zeka ${CONFIG.aiEnabled ? 'açık (' + CONFIG.model + ')' : 'kapalı'}.`;

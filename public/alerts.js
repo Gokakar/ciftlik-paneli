@@ -196,8 +196,28 @@ function alertRow(a, boxKey) {
 
 function reportHtml(a) {
   if (a.ai_status === 'bekliyor') return '<p class="text-amber-800 text-sm animate-pulse">Rapor hazırlanıyor…</p>';
-  if (a.ai_status === 'hata') return `<p class="text-red-700 text-sm">${esc(a.ai_report || 'Rapor üretilemedi')}</p>`;
-  return `<div class="prose prose-sm max-w-none">${marked.parse(a.ai_report || '')}</div>`;
+  if (a.ai_status === 'hata') {
+    return `<p class="text-red-700 text-sm">${esc(a.ai_report || 'Rapor üretilemedi')}</p>
+      <button onclick="retryReport(${a.id})" class="link-btn mt-1">↻ Yeniden dene</button>`;
+  }
+  return `<div class="prose prose-sm max-w-none">${safeMarkdown(a.ai_report || '')}</div>`;
+}
+
+// Rapor metni hayvan notları gibi kullanıcı girdilerini içerebilir: HTML'e çevirdikten sonra temizlenir.
+// Temizleyici yüklenemezse rapor düz metin gösterilir.
+function safeMarkdown(text) {
+  if (typeof DOMPurify === 'undefined' || typeof marked === 'undefined') {
+    return `<p style="white-space: pre-wrap">${esc(text)}</p>`;
+  }
+  return DOMPurify.sanitize(marked.parse(text));
+}
+
+async function retryReport(id) {
+  try {
+    const a = await api.send('POST', `/api/daily/alerts/${id}/retry`, {});
+    document.querySelectorAll(`[data-report="${id}"]`).forEach((el) => { el.innerHTML = reportHtml(a); });
+    pollReport(id);
+  } catch (e) { toast(e.message); }
 }
 
 // Rapor hazır olana kadar yokla; aynı uyarı için tek yoklama yapılır
