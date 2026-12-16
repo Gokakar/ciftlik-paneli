@@ -16,7 +16,7 @@ function savePanelState(isOpen) {
 }
 const boxCache = new Map(); // açık kutunun son içeriği; yenilenirken "Yükleniyor" yanıp sönmesin
 const METRIC_LABELS = { lying_hours: 'Yatma süresi', feeding_hours: 'Yemlikte geçen süre' };
-const HERD_TITLES = { activity: 'davranış değişikliği', milk_drop: 'ani süt düşüşü' };
+const HERD_TITLES = { activity: 'davranış değişikliği', milk_drop: 'ani süt düşüşü', drinking: 'su başında geçen sürede değişiklik' };
 
 const countBadge = (n, cls, label) =>
   (n ? `<span class="text-xs px-2 py-0.5 rounded-full font-semibold whitespace-nowrap ${cls}">${label} ${n}</span>` : '');
@@ -161,9 +161,23 @@ const readButton = (ids, label) =>
 // Uyarı türüne göre başlık ve açıklama
 function alertSummary(a) {
   if (a.alert_type === 'milk_trend') {
-    const note = a.cause === 'late_pregnancy' ? ' İnek ileri gebe: sütün bu dönemde azalması beklenir.' : '';
+    const note = {
+      late_pregnancy: ' İnek ileri gebe: sütün bu dönemde azalması beklenir.',
+      late_lactation: ' İnek geç laktasyonda (201. günden sonra): sütün kademeli azalması beklenir.',
+    }[a.cause] || '';
     return [`📉 30 günlük süt düşüşü — %${a.drop_percent}`,
       `İlk 10 gün ortalaması ${a.avg_previous} L, son 10 gün ortalaması ${a.current_milk} L.${note}`];
+  }
+  if (a.alert_type === 'drinking') {
+    const d = JSON.parse(a.details);
+    let text = `Su başında ${d.current} dk; kendi ortalaması ${d.average} dk (%${Math.abs(d.diff_percent)} ${d.diff_minutes > 0 ? 'fazla' : 'az'}).`;
+    if (d.visits_current != null) text += ` Su başına ${d.visits_current} kez gitti${d.visits_average != null ? ` (ortalama ${d.visits_average})` : ''}.`;
+    if (d.with_feeding) {
+      text += d.diff_minutes < 0
+        ? ' Yemlik süresiyle birlikte değişti, sensör açısı veya genel iştahsızlık kontrol edilmeli.'
+        : ' Yemlik süresiyle birlikte değişti, sensör açısı kontrol edilmeli.';
+    }
+    return ['💧 Su İçme Süresinde Anormallik (Sensör Tahmini)', text + ' Bu bir litre ölçümü değildir; suluğu ve hayvanı kontrol edin.'];
   }
   if (a.alert_type === 'activity') {
     const parts = JSON.parse(a.details).map((d) => {

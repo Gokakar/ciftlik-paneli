@@ -88,6 +88,14 @@ const HERD_RULES = {
 // lying ve feeding, nedensiz davranış uyarılarının sayısını doğrudan etkiler.
 const NOISE = { lyingBetween: 1.8, milk: 0.04, lying: 0.9, feeding: 0.3, scale: 0.006 };
 
+// Boyun sensörünün su başında geçen süre TAHMİNİ (dakika/gün) ve bir gidişteki ortalama süre. [V] varsayım:
+// gerçek sensör verisi toplanınca güncellenmeli. Hayvanlar arası fark (between) ve günlük dalgalanma (noise)
+// ortalamanın oranıdır: az içen hayvanda dalgalanma da dakika olarak küçüktür. Sıcakta artış da varsayımdır.
+const DRINKING = {
+  minutes: { sagmal: 32, kuru: 24, duve: 22, besi: 22, boga: 24, buzagi: [6, 18] }, // buzağı: doğumda → 180. gün
+  between: 0.12, noise: 0.1, minutesPerVisit: 3.6, visitNoise: 1, heat: 0.02, appetite: 0.65,
+};
+
 // ---- Rastgele sayılar ----
 const normal = (random, mean = 0, sd = 1) =>
   mean + sd * Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
@@ -160,7 +168,7 @@ const EXPECTED_GESTATION = {
 
 module.exports = {
   EXPECTED_GESTATION,
-  REPRO, BREEDS, GESTATION_SD, DISEASES, HERD_RULES, NOISE,
+  REPRO, BREEDS, GESTATION_SD, DISEASES, HERD_RULES, NOISE, DRINKING,
   normal, clamp, between, growthFraction, bodyCondition, conceptus, lactationCurve, pregnancyMilk,
   seasonalClimate, heatIndex, heatFertility,
 };

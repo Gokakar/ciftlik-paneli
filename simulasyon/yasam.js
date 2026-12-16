@@ -5,7 +5,7 @@
 const M = require('./model');
 const { NAMES, pregnantHeifer } = require('./suru');
 
-const { REPRO, BREEDS, DISEASES, HERD_RULES, NOISE, normal, clamp, between } = M;
+const { REPRO, BREEDS, DISEASES, HERD_RULES, NOISE, DRINKING, normal, clamp, between } = M;
 const PROTECTED_DAYS = 115; // özel rolü olan hayvanlar, senaryoları bitene kadar sürüde kalır
 const r1 = (n) => Math.round(n * 10) / 10;
 
@@ -31,6 +31,7 @@ function createStats() {
     milkDays: 0, milkTotal: 0, sickCases: 0, sickNoticed: 0,
     behavior: { total: 0, hastalik: 0, kizginlik: 0, dogum: 0, cevre: 0, nedensiz: 0 },
     heats: 0, heatsWarned: 0, heatLabels: { total: 0, correct: 0 }, watchAlerts: 0, herdAlerts: 0, sickHigh: 0,
+    drinkingAlerts: 0, drinkingSick: 0, drinkingWithFeeding: 0, sickDrinking: 0,
   };
 }
 
@@ -43,6 +44,7 @@ function initAnimal(sim, a) {
   a.fertility = clamp(normal(random, 1, 0.12), 0.6, 1.3) * (random() < 0.04 ? 0.3 : 1); // %4'ü çok zor gebe kalır
   a.lyingBase = clamp(normal(random, 0, M.NOISE.lyingBetween), -4, 4);
   a.feedingBase = normal(random, 0, 0.3);
+  a.drinkingBase = normal(random, 0, DRINKING.between);
   a.milkHealth = 1;
   a.appetite = 1;
   a.weightDebt = 0; // iştahsızlıkta kaybedilen, sonra yavaşça geri kazanılan kilo
@@ -144,7 +146,20 @@ function activityFor(sim, a) {
   feeding = (feeding + (a.group === 'buzagi' ? 0 : a.feedingBase)) * intakeFactor(sim, a);
   lying += normal(sim.random, 0, NOISE.lying);
   feeding += normal(sim.random, 0, a.group === 'buzagi' ? NOISE.feeding / 2 : NOISE.feeding);
-  return { lying: r1(clamp(lying, 3, 19)), feeding: r1(clamp(feeding, 0.1, 5)) };
+  lying = r1(clamp(lying, 3, 19));
+  feeding = r1(clamp(feeding, 0.1, 5));
+
+  // Su başında geçen süre (boyun sensörü tahmini): iştahla birlikte azalır, sıcakta artar. Gün 24 saati aşmaz.
+  const base = a.group === 'buzagi'
+    ? DRINKING.minutes.buzagi[0] + (DRINKING.minutes.buzagi[1] - DRINKING.minutes.buzagi[0]) * clamp(age / 180, 0, 1)
+    : DRINKING.minutes[a.group] || 0;
+  let drinking = base * (1 + a.drinkingBase)
+    * (1 - DRINKING.appetite + DRINKING.appetite * intakeFactor(sim, a)) * (1 + DRINKING.heat * (sim.heatLoad || 0));
+  drinking *= 1 + normal(sim.random, 0, DRINKING.noise);
+  if (sim.waterProblem) drinking *= sim.waterProblem.factor; // suluk arızası
+  drinking = r1(clamp(drinking, 0, Math.min(300, (24 - lying - feeding) * 60)));
+  const visits = Math.round(clamp(drinking / DRINKING.minutesPerVisit + normal(sim.random, 0, DRINKING.visitNoise), 0, 50));
+  return { lying, feeding, drinking, visits };
 }
 
 // Gün başı: hastalık ve iyileşme etkileri bir anda değil, birkaç günde ortaya çıkar
@@ -209,6 +224,29 @@ function chooseSire(sim, a) {
   return { name: `Sperma ${a.breed.slice(0, 3).toUpperCase()}-${1 + ((a.id + sim.day) % 3)}` };
 }
 
+// ---- Akrabalı yetiştirme: panelden bağımsız hesap ----
+// Kodlar büyük-küçük harf, Türkçe karakter ve işaret farkı gözetmeden karşılaştırılır (panelin kuralı)
+const TR_ASCII = { Ç: 'C', Ğ: 'G', İ: 'I', Ö: 'O', Ş: 'S', Ü: 'U' };
+const foldCode = (s) => String(s).toLocaleUpperCase('tr-TR').replace(/[ÇĞİÖŞÜ]/g, (c) => TR_ASCII[c]).replace(/[^A-Z0-9]/g, '');
+const sireKeys = (s) => (!s ? [] : s.animal ? [`id:${s.animal.id}`, `code:${foldCode(s.animal.tag)}`] : [`code:${foldCode(s.name)}`]);
+const overlaps = (x, y) => x.some((k) => y.includes(k));
+const descends = (animal, ancestor) =>
+  !!animal && (animal.dam === ancestor || (animal.sire && animal.sire.animal === ancestor)
+    || descends(animal.dam, ancestor) || descends(animal.sire && animal.sire.animal, ancestor));
+
+/** Seçilen boğanın ineğe akrabalığı (panelin göstereceği ifadelerle) */
+function expectedInbreeding(a, sire) {
+  const keys = sireKeys(sire);
+  const relations = [];
+  if (overlaps(sireKeys(a.sire), keys)) relations.push('babası');
+  if (a.dam && overlaps(sireKeys(a.dam.sire), keys)) relations.push('anne tarafından dedesi');
+  if (a.sire && a.sire.animal && overlaps(sireKeys(a.sire.animal.sire), keys)) relations.push('baba tarafından dedesi');
+  const bull = sire.animal;
+  if (bull && descends(bull, a)) relations.push('kendi yavrusu veya torunu');
+  else if (bull && ((a.dam && bull.dam === a.dam) || overlaps(sireKeys(bull.sire), sireKeys(a.sire)))) relations.push('kardeşi');
+  return relations;
+}
+
 async function inseminate(sim, a) {
   const previous = lastService(a);
   if (previous && previous.result === null) await recordOutcome(sim, a, previous, 0); // yeniden kızgınlık = tutmamış
@@ -219,10 +257,31 @@ async function inseminate(sim, a) {
   }
 
   const attempt = !previous || previous.calved ? 1 : previous.attempt + 1;
-  const sire = chooseSire(sim, a);
+  let sire = chooseSire(sim, a);
+  let expected = expectedInbreeding(a, sire);
+  let force = false;
+  if (expected.length) {
+    // Panel onay istemeli; çiftçi bazen başka sperma seçer, bazen uyarıyı görüp yine de kaydeder
+    const warned = await sim.call('POST', '/reproduction', { cow_id: a.id, insemination_date: sim.date, ...sim.sireForm('sire', sire) });
+    const got = warned.b && warned.b.relations ? [...warned.b.relations].sort() : null;
+    sim.check('Akrabalı yetiştirme uyarısı', warned.s === 409 && warned.b.inbreedingWarning === true && JSON.stringify(got) === JSON.stringify([...expected].sort()),
+      `${a.name} + ${sire.animal ? sire.animal.name : sire.name}: sistem ${warned.s} ${JSON.stringify(warned.b)}, olması gereken 409 ${expected}`);
+    sim.stats.inbreedingWarnings = (sim.stats.inbreedingWarnings || 0) + 1;
+    if ((a.id + sim.day) % 2) {
+      force = true;
+      sim.event('bilgi', '🧬', `${a.name}: akrabalık uyarısı (${expected.join(', ')}), çiftçi onaylayıp kaydetti`);
+    } else {
+      sire = { name: `Sperma ${a.breed.slice(0, 3).toUpperCase()}-Y${1 + (sim.day % 5)}` };
+      expected = expectedInbreeding(a, sire);
+      force = expected.length > 0; // seçilen yeni sperma da akrabaysa onaylanır
+      sim.event('bilgi', '🧬', `${a.name}: akrabalık uyarısı görüldü, başka sperma seçildi`);
+    }
+  }
   const record = await sim.must('POST', '/reproduction', {
-    cow_id: a.id, insemination_date: sim.date, ...sim.sireForm('sire', sire),
+    cow_id: a.id, insemination_date: sim.date, ...sim.sireForm('sire', sire), ...(force ? { forceSave: true } : {}),
   });
+  sim.check('Akrabalı yetiştirme uyarısı', JSON.stringify([...record.inbreeding_relations].sort()) === JSON.stringify(force ? [...expected].sort() : []),
+    `${a.name}: kaydedilen akrabalık ${record.inbreeding_relations}, olması gereken ${force ? expected : 'yok'}`);
   const due = sim.addDays(sim.date, M.EXPECTED_GESTATION[a.breed]);
   sim.check('Üreme hesabı', record.attempt_number === attempt && record.expected_calving_date === due,
     `${a.name}: ${record.attempt_number}. deneme ve ${record.expected_calving_date}; olması gereken ${attempt}. deneme ve ${due}`);
@@ -363,12 +422,15 @@ async function calve(sim, a, service) {
   }
 
   // Buzağılar çoğunlukla doğum kaydıyla, bazen de sonradan "Yavru Ekle" ile eklenir
+  // Doğum bazen tohumlama kaydından, bazen hayvanın sayfasındaki "Doğum Gerçekleşti" düğmesinden girilir
   const separately = sim.day % 5 === 0;
-  const result = await sim.must('PUT', `/reproduction/${service.id}/calving`, {
-    actual_calving_date: sim.date,
+  const body = {
     ...(sireUpdate ? sim.sireForm('sire', sireUpdate) : {}),
     calves: separately ? [] : calves.map((calf) => sim.animalForm(calf)),
-  });
+  };
+  const result = sim.day % 3 === 1
+    ? await sim.must('POST', `/cows/${a.id}/calving`, { calving_date: sim.date, ...body })
+    : await sim.must('PUT', `/reproduction/${service.id}/calving`, { actual_calving_date: sim.date, ...body });
   for (const [i, calf] of calves.entries()) {
     await sim.registerAnimal(calf, separately ? await sim.must('POST', '/cows', sim.animalForm(calf)) : result.calves[i]);
     await checkNewCalf(sim, a, calf);
@@ -577,6 +639,7 @@ function closeSickness(sim, a) {
   sim.stats.sickCases++;
   if (a.sick.noticed) sim.stats.sickNoticed++;
   if (a.sick.highAlert) sim.stats.sickHigh++;
+  if (a.sick.drinkingAlert) sim.stats.sickDrinking++;
   a.lastSickDay = sim.day;
 }
 
@@ -620,6 +683,8 @@ function report(sim) {
     ['Hayvana özel önemli davranış uyarısında nedensizlik', rate(s.behavior.nedensiz, s.behavior.total), '%', s.behavior.total, 'Düşük olmalı'],
     ['"Olası kızgınlık" etiketinin doğruluğu', rate(s.heatLabels.correct, s.heatLabels.total), '%', s.heatLabels.total, 'Yüksek olmalı'],
     ['Takipte / sürü geneli grubunda gösterilen', `${s.watchAlerts} / ${s.herdAlerts}`, 'uyarı', null, '—'],
+    ['Su içme süresi uyarısı verilen hastalık', rate(s.sickDrinking, s.sickCases), '%', s.sickCases, '—'],
+    ['Su içme uyarısı: hasta hayvanda / yemlikle birlikte', `${s.drinkingAlerts} uyarı: ${s.drinkingSick} / ${s.drinkingWithFeeding}`, '', null, 'Model varsayım [V]'],
   ].map(([name, value, unit, n, reference]) => ({ name, value, unit, n, reference }));
 }
 

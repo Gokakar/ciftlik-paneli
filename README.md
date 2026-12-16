@@ -5,11 +5,15 @@ Süt ineklerinin bireysel verilerini takip eden, süt veriminde **büyük çapl�
 ## Özellikler
 
 - **İnek Profilleri** — küpe no, ırk, kilo, sağlık durumu ve hastalık geçmişi.
-- **Soy Ağacı** — anne, baba, büyükanne ve büyükbaba; hayvanın kaç yavrusu olduğu ve hangileri olduğu. Baba sürüden bir boğa olabilir veya sperma kodu yazılabilir. Doğum kaydında canlı buzağılar anne ve babasıyla birlikte eklenir.
+- **Pedigri ve Soy Ağacı** — anne, baba, büyükanne ve büyükbaba; hayvanın kaç yavrusu olduğu ve hangileri olduğu. Anne sistemde yoksa yalnızca küpesi, baba sürüde yoksa boğa/sperma kodu (ör. `BOĞA-TR01`) yazılır. Irk saflığı (Saf Irk / Melez) ve annenin ortalama günlük süt verimi gösterilir; sistemdeki anneye tıklanınca onun sayfası açılır. Doğum kaydında canlı buzağılar anne ve babasıyla birlikte eklenir.
+- **Akrabalı Yetiştirme Uyarısı** — tohumlamada seçilen boğa ineğin babası, anne veya baba tarafından dedesi, kendi yavrusu/torunu ya da kardeşiyse kayıt hemen yapılmaz; onay penceresi çıkar. Kodlar büyük-küçük harf, Türkçe karakter, boşluk ve tire farkı gözetilmeden karşılaştırılır (`BOĞA-TR01` = `boga tr01`).
+- **Raporlar ve Bildirim Merkezi** — ana sayfada günlük, aylık ve yıllık raporlar. Günlük rapor her akşam 20:00'de, aylık ve yıllık rapor dönem bitince kendiliğinden üretilir (sunucu o saatte kapalıysa açılınca tamamlanır); **Şimdi Rapor Üret** ile istenen an güncel rapor alınır. Önceki döneme göre yeşil ▲ / kırmızı ▼ değişim yüzdesi, aylık ve yıllık raporda Claude'un **Yönetici Özeti** (öne çıkan 3 durum, 2 aksiyon), **CSV İndir** (Excel için) ve **PDF / Yazdır**.
 - **Ayrılanlar** — satılan, ölen veya kesilen hayvan silinmez; tarih ve notla işaretlenir. Süt, sağlık, kilo, üreme ve soy ağacı kayıtları saklanır. Yanlış işlem geri alınabilir. Antibiyotik arınması sürerken satış veya kesim onay ister.
 - **Dönem Takibi** — sağmal, kuruda, düve, buzağı veya besi. Doğum tarihi girilen hayvan `CALF_AGE_DAYS` (varsayılan 180) güne kadar otomatik buzağı sayılır; sonra dişi düve, erkek besi olur. Kurudaki ineğe ve düveye süt girilemez; son 60 gündeki doğum kaydedilince inek sağmal olur. Durumu seçilmemiş dişiye yem hesaplanmaz.
 - **Veri Doğrulama** — süt 0–80 litre; geçersiz veya ileri tarihli kayıt reddedilir. Önceki tartımdan %15'ten veya 50 kg'dan fazla farklı kilo onay ister; geçen süredeki olağan büyüme ve doğumdaki kilo kaybı için sınır genişler.
 - **Günlük Veri Takibi** — süt verimi kaydı; yatma ve yemlik süresi sensörden gelir.
+- **Laktasyon Takibi** — her inekte laktasyon sayısı ve son doğum tarihi. Sağım günü (DIM, doğumdan bu yana geçen gün) ve evre otomatik hesaplanır: 0–100 erken, 101–200 orta, 201+ geç; kurudaki inek "Kuru Dönem". Hayvanın sayfasında rozet olarak görünür (ör. "2. Laktasyon • 48. Gün (Erken Dönem)"). Gebe veya kurudaki ineğe **Doğum Gerçekleşti** düğmesi: laktasyon sayısı 1 artar, son doğum tarihi güncellenir, inek sağmal olur. Sağımdayken satın alınan inekte bu iki bilgi Düzenle bölümünden girilir.
+- **Su İçme Süresi (sensör tahmini)** — boyun sensörü (MPU6050) su başında geçen süreyi (dakika) ve su başına gidiş sayısını tahmin eder. Bu bir **litre ölçümü değildir**. Hayvanın kendi ortalamasından belirgin sapmada uyarı verilir.
 - **Kilo Kontrolü** — tek inek veya tüm sürü için tartım tarihi ve tekrar süresi; tartım girilince kilo, yem hesabı ve sıradaki tarih güncellenir.
 - **Erkek hayvanlar** — süt yerine kilo grafiği, günlük ortalama kilo değişimi ve girilen ölçümlerden et/yağ oranı.
 - **Bildirimler** — kilo kontrolü ve doğum için 5 gün kala, 1 gün kala ve o gün. Tarayıcı bildirimi için panelin açık olması gerekir.
@@ -17,8 +21,8 @@ Süt ineklerinin bireysel verilerini takip eden, süt veriminde **büyük çapl�
 - **Üreme Takibi** — tohumlama, gebelik sonucu, doğum kaydı ve çiftlik geneli gebelik oranı. Beklenen doğum ırka göre hesaplanır (ör. Holstein 279, Simental ve Esmer 287 gün; verisi olmayan ırklarda 280).
 - **Yaklaşan Görevler** — aşıya 5, kuruya çekilmeye (doğuma) 60, doğum öncesi aşıya 30, kilo kontrolüne ve doğuma 5 gün kala uyarı.
 - **Sağım Kapısı** — süt arınması veya ağız sütü dönemindeki ineğin sütünü tanktan ayıran API ve test aracı. Antibiyotikte dişi için süt ve kesim, erkek için kesim arınması girilir.
-- **Akıllı Uyarı Sistemi** — ani süt düşüşü (varsayılan **%15**), 30 günlük kademeli düşüş ve yatma/yemlik süresinde sapma. Her hayvanın sayfasında kapalı bir **Uyarılar** kutusu vardır (uyarı yoksa "Uyarı yok" yazar); basınca açılır, istenince kapatılır. Üstteki genel Uyarılar bölümü de kapatılabilir ve bu tercih hatırlanır. Uyarılar **önemli** ve **takip** olarak ayrılır; aynı gün birçok hayvanda çıkanlar **sürü geneli** olarak toplanır. Uygun dişilerde **olası kızgınlık** gösterilir.
-- **Yapay Zeka Raporu** — önemli uyarıda (olası kızgınlık hariç) hayvanın son verileri (süt, kilo, yatma/yemlik süresi, sağlık, arınma, doğum, gebelik, rasyon) Claude'a gönderilir; olası nedenler ve önlemler kısa bir raporla sunulur. Takip uyarılarında istek gönderilmez.
+- **Akıllı Uyarı Sistemi** — ani süt düşüşü (varsayılan **%15**), laktasyon evresine göre 30 günlük kademeli düşüş, yatma/yemlik süresinde ve su başında geçen sürede sapma. Her hayvanın sayfasında kapalı bir **Uyarılar** kutusu vardır (uyarı yoksa "Uyarı yok" yazar); basınca açılır, istenince kapatılır. Üstteki genel Uyarılar bölümü de kapatılabilir ve bu tercih hatırlanır. Uyarılar **önemli** ve **takip** olarak ayrılır; aynı gün birçok hayvanda çıkanlar **sürü geneli** olarak toplanır. Uygun dişilerde **olası kızgınlık** gösterilir.
+- **Yapay Zeka Raporu** — önemli uyarıda (olası kızgınlık hariç) hayvanın son verileri (süt, kilo, yatma/yemlik süresi, su başında geçen süre, sağlık, arınma, doğum, laktasyon sayısı, sağım günü ve evresi, gebelik, rasyon) Claude'a gönderilir; olası nedenler ve önlemler kısa bir raporla sunulur. Takip uyarılarında istek gönderilmez.
 - **Kullanışlı Arayüz** — ana sayfada tıklanabilir özet kutuları, uyarılar, aciliyete göre işler ve sürü dağılımı. Hayvanlar sayfasında Türkçe karakter gerektirmeyen arama, filtreler ve sekmeli hayvan sayfası. Bilgisayarda sol, telefonda alt menü; tarayıcının geri düğmesi çalışır.
 
 ## Teknoloji
@@ -35,7 +39,7 @@ Süt ineklerinin bireysel verilerini takip eden, süt veriminde **büyük çapl�
 ```bash
 npm install
 cp .env.example .env        # ardından .env içine ANTHROPIC_API_KEY ekleyin
-npm run seed                # (opsiyonel) 10 örnek hayvan ekler
+npm run seed                # (opsiyonel) 17 örnek hayvan, örnek pedigri ve raporlar ekler
 npm start                   # http://localhost:3000
 ```
 
@@ -76,16 +80,19 @@ npm start                   # http://localhost:3000
 │   │   ├── bodyComposition.js # Et/yağ ölçümü
 │   │   ├── notifications.js   # Bildirimler
 │   │   ├── milkingGate.js     # Sağım kapısı
-│   │   └── sensors.js         # Sensör verisi
+│   │   ├── sensors.js         # Sensör verisi
+│   │   └── reports.js         # Raporlar, elle üretme, CSV
 │   └── services/
 │       ├── animalStatus.js    # Yaş, buzağı dönemi ve güncel durum
 │       ├── animals.js         # Yeni hayvan ve buzağı kaydı
-│       ├── pedigree.js        # Anne, baba ve yavrular; aile bağı kontrolleri
+│       ├── pedigree.js        # Pedigri, aile bağı kontrolleri, akrabalı yetiştirme
 │       ├── herdExit.js        # Satıldı / öldü / kesildi ve geri alma
-│       ├── calving.js         # Son doğum, ağız sütü dönemi, doğum sonrası durum
+│       ├── calving.js         # Son doğum, ağız sütü dönemi, doğum sonrası durum, laktasyon sayısı
+│       ├── lactation.js       # Sağım günü (DIM) ve laktasyon evresi
 │       ├── openAlerts.js      # Uyarı kutuları ve sürü geneli gruplar
 │       ├── milkAnalysis.js    # Ani/30 günlük düşüş ve davranış uyarıları
 │       ├── activityAnalysis.js # Yatma/yemlik süresi sapması
+│       ├── drinkingAnalysis.js # Su başında geçen süre sapması (sensör tahmini)
 │       ├── aiReport.js        # Claude API ile analiz raporu
 │       ├── feedCalc.js        # Yem hesabı
 │       ├── reproduction.js    # Gebelik durumu ve oranı
@@ -95,26 +102,31 @@ npm start                   # http://localhost:3000
 │       ├── bodyComposition.js # Et/yağ ölçümleri ve oranı
 │       ├── notifications.js   # 5 gün / 1 gün / o gün bildirimleri
 │       ├── milkWithdrawal.js  # Antibiyotik arınması + kapı kararı
-│       └── sensorActivity.js  # Yatma/yemlik verisini kaydetme
-└── public/                    # Dashboard (index.html, style.css, ui.js, home.js, app.js, herd.js, weights.js, male.js, family.js, alerts.js, notifications.js)
+│       ├── sensorActivity.js  # Yatma/yemlik/su verisini kaydetme
+│       └── reportService.js   # Günlük/aylık/yıllık raporlar, CSV, zamanlayıcı (node-cron)
+└── public/                    # Dashboard (index.html, style.css, ui.js, home.js, app.js, herd.js, weights.js, male.js, family.js, alerts.js, notifications.js, reports.js)
 ```
 
 ## Veritabanı Şeması
 
 - **cows** — hayvan profili. `gender`: `female` / `male`; `status`: `lactating` / `dry` / `heifer` / `calf` / `fattening` (boş = seçilmedi).
-  `mother_id` / `father_id` sistemdeki anne ve baba, `mother_name` / `father_name` sistemde olmayanların adı veya sperma kodu.
+  `mother_id` / `father_id` sistemdeki anne ve baba, `mother_name` / `father_name` sistemde olmayanların küpesi veya sperma kodu.
+  API'de `mother_ear_tag` (anne küpesi) ve `father_sire_code` (boğa/sperma kodu) olarak da okunur ve yazılır; ayrı sütun değildir,
+  küpe sistemdeki bir hayvana aitse o hayvan seçilir. `breed_purity`: `Saf Irk` / `Melez` (boş = bilinmiyor).
   `exit_type`: `sold` / `dead` / `slaughtered` (boş = sürüde); `exit_date` ve `exit_note` ayrılma tarihi ve notu.
+  `last_calving_date` son doğum, `lactation_number` kaçıncı laktasyon (doğum kaydıyla kendiliğinden güncellenir).
 - **health_events** — hastalık/tedavi geçmişi, antibiyotik, süt ve kesim arınma bitişi.
-- **daily_records** — günlük süt + yatma/yemlik süresi (inek başına günde bir kayıt).
-- **reproduction_records** — tohumlamalar; `is_pregnant`: boş = bekleniyor, 0 = gebe değil, 1 = gebe. `sire_id` / `sire_name`: boğa veya sperma.
+- **daily_records** — günlük süt, yatma/yemlik süresi ve su başında geçen süre (`drinking_minutes`) ile su başına gidiş (`drinking_visits`), ikisi de sensör tahmini (inek başına günde bir kayıt).
+- **reproduction_records** — tohumlamalar; `is_pregnant`: boş = bekleniyor, 0 = gebe değil, 1 = gebe. `sire_id` / `sire_name`: boğa veya sperma (API'de `sire_code` olarak da gönderilebilir).
 - **vaccinations** — inek ve aşı başına son yapılan ve sıradaki tarih.
 - **weight_plans** — inek başına sıradaki kilo kontrolü ve tekrar süresi.
 - **weight_records** — tartım geçmişi.
 - **body_compositions** — erkeklerde et/yağ yüzdeleri ve ölçüm yöntemi.
 - **notification_reads** — okundu yapılan bildirimler.
+- **reports_history** — üretilen raporlar (`report_type`: `daily` / `monthly` / `annual`; `period_label`: `2026-12-15` / `2026-12` / `2026`; `payload_json`; `ai_summary`). Aynı dönem yeniden üretilirse eskisinin yerine geçer.
 - **feed_ingredients** — rasyonlardaki besinler (`ration_type`: `lactating` / `dry` / `heifer` / `fattening`).
 - **feed_rations** — kuru dönem, düve ve besi için girilen günlük kuru madde oranı.
-- **alerts** — uyarılar + AI raporu (`alert_type`: `milk_drop` / `milk_trend` / `activity`; `priority`: `high` / `watch`; `cause`: `heat` / `heat_or_health` / `late_pregnancy`).
+- **alerts** — uyarılar + AI raporu (`alert_type`: `milk_drop` / `milk_trend` / `activity` / `drinking`; `priority`: `high` / `watch`; `cause`: `heat` / `heat_or_health` / `late_pregnancy` / `late_lactation`).
 
 İlişkiler: bir inek → çok günlük kayıt, çok sağlık kaydı, çok uyarı.
 Uygulama hayvan kaydını silmez: `DELETE /api/cows/:id` 405 döner, ayrılma `PUT /api/cows/:id/exit` ile kaydedilir ve
@@ -150,10 +162,12 @@ durumları dener. Beklenen sonuçları `src/` kodunu kullanmadan hesaplayıp sis
 **Sensör verisi:** `POST /api/sensors/activity` (`Content-Type: application/json`)
 
 ```json
-{ "earTag": "TR-0421", "lying_hours": 11.5, "feeding_hours": 4.6 }
+{ "earTag": "TR-0421", "lying_hours": 11.5, "feeding_hours": 4.6, "drinking_minutes": 32, "drinking_visits": 9 }
 ```
 
-Bugünün kaydını günceller (200) veya oluşturur (201); süt verisine dokunmaz. İki süreden biri yeterlidir.
+Bugünün kaydını günceller (200) veya oluşturur (201); süt verisine dokunmaz. Dört değerden biri yeterlidir; gönderilmeyen değer korunur.
+`drinking_minutes` (0–300 dakika) ve `drinking_visits` (0–50 tam sayı) boyun sensörünün **tahminidir**, litre değildir; geçersiz değer 400 döner.
+Yatma, yemlik ve su başında geçen sürenin toplamı 24 saati aşamaz.
 Değerler **günlük toplamdır**, yeni gelen değer eskisinin yerine geçer. Davranış uyarısı her gönderimde hesaplandığı için
 cihaz günün toplamını **gün sonunda** göndermelidir; yarım gün verisi yersiz uyarı ve yapay zeka raporu oluşturabilir. Geçmiş gün için isteğe bağlı
 `"record_date": "YYYY-AA-GG"` eklenebilir.
@@ -161,7 +175,7 @@ cihaz günün toplamını **gün sonunda** göndermelidir; yarım gün verisi ye
 **Toplu gönderim:** `POST /api/sensors/activity/batch` — en fazla 500 satır. Hatalı satır diğerlerini engellemez; sonuçlar sırayla döner.
 
 ```json
-{ "records": [{ "earTag": "TR-0421", "lying_hours": 11.5, "feeding_hours": 4.6 }] }
+{ "records": [{ "earTag": "TR-0421", "lying_hours": 11.5, "feeding_hours": 4.6, "drinking_minutes": 32, "drinking_visits": 9 }] }
 ```
 
 Birçok cihaz aynı saniyede bağlanmamalıdır: mümkünse ortak bir ağ geçidi veriyi toplu göndersin. Ayrı gönderen cihazlar
@@ -179,6 +193,19 @@ Birçok cihaz aynı saniyede bağlanmamalıdır: mümkünse ortak bir ağ geçid
 
 > Cihazlar her istekte `X-Api-Key: <DEVICE_API_KEY>` başlığını gönderir (bkz. Erişim ve Güvenlik). Panel internete açılmamalıdır.
 
+**Doğum Gerçekleşti:** `POST /api/cows/:id/calving` — `{ "calving_date": "YYYY-AA-GG", "calves": [...], "sire_id" veya "sire_name" }`.
+Devam eden gebelik kaydı varsa doğum ona da işlenir. Laktasyon sayısı 1 artar, son doğum tarihi güncellenir; son 60 gündeki doğumda inek sağmal olur.
+Bilinen son doğuma 150 günden yakın ikinci doğum reddedilir (ikiz buzağı Soy Ağacı'ndan eklenir).
+
+**Pedigri:** `GET /api/cows/:id/pedigree` — 3 kuşak geriye anne-baba ağacı ve annenin ortalama süt verimi.
+
+**Akrabalık:** `POST /api/reproduction` boğa akrabaysa `409 { inbreedingWarning: true, relations: [...] }` döner; `forceSave: true` ile yeniden gönderilirse kaydedilir.
+
+**Raporlar:** `GET /api/reports?type=daily|monthly|annual`, `GET /api/reports/:id`, `POST /api/reports/generate` (`{ "type": "daily" | "monthly" | "annual", "period"? }`),
+`POST /api/reports/:id/summary` (yönetici özetini yeniden iste), `GET /api/reports/:id/export?format=csv` (UTF-8 BOM, `;` ayırıcı, ondalık virgül).
+Devam eden dönem önceki dönemin aynı sayıda günüyle, bitmiş dönem önceki dönemin tamamıyla kıyaslanır; önceki dönemde kayıt yoksa `change_percent` `null` olur.
+Yem tüketimi tartılmış miktar değildir: sağmal rasyonu, o günkü süt ve son tartıma göre hesaplanan tahmindir.
+
 ## Uyarı Mantığı Nasıl Çalışır?
 
 1. Günlük kayıt girildiğinde `evaluateMilkDrop()` çalışır.
@@ -188,13 +215,21 @@ Birçok cihaz aynı saniyede bağlanmamalıdır: mümkünse ortak bir ağ geçid
    ortadaki 10 gün de kademeli azalmayı gösteriyorsa (iki adımın her biri toplam düşüşün en az %20'si) uyarı açılır.
    Her 10 günlük bölümde en az 3 kayıt gerekir. Düşüş sürerse uyarı en erken 10 gün sonra tekrarlanır. Son doğumdan önceki kayıtlar kullanılmaz. En az 120 günlük
    gebede %25'in altındaki düşüş takip uyarısıdır; nedeni ileri gebelik olabilir.
+   **Laktasyon evresine göre:** erken laktasyonda (0–100. gün) süt artmalı veya zirvede kalmalıdır; eşik **%10**'dur.
+   Geç laktasyonda (201. günden sonra) %25'in altındaki 30 günlük düşüş takip uyarısıdır (`late_lactation`).
+   Son doğum tarihi bilinmeyen inekte %15 eşiği kullanılır. Ani (7 günlük) düşüş bütün evrelerde aynı eşikle önemlidir.
 5. **Davranış:** yatma ve yemlik süresi, hayvanın önceki 14 günlük ortalamasıyla (en az 3 ölçüm) karşılaştırılır.
    Fark en az 0,5 saat olup %25'i veya 2 saati aşarsa uyarı açılır. İki ölçüm birlikte saparsa, bir gün önce de aynı yönde
    sınırın yarısı aşıldıysa veya fark %40'ı ya da 3 saati geçerse **önemli**, diğer durumlarda **takip** uyarısıdır.
    Aynı ölçümün aynı yöndeki sapması 7 gün içinde yeniden bildirilmez; takip uyarısı önemli hale gelirse bildirilir. O günün değeri düzelirse okunmamış uyarı kaldırılır.
 6. **Olası kızgınlık:** kızgınlık gösterebilecek sağlıklı dişide az yatma ile yemlikte en az %10 azalma birlikteyse.
    Yemlik azalmadıysa uyarı sağlık uyarısı olarak kalır ve "kızgınlık da olabilir" notu eklenir.
-7. **Sürü geneli:** aynı gün ve türde en az 5 hayvanda ve o gün ölçülen hayvanların en az %20'sinde uyarı varsa.
-8. Önemli uyarı açılınca AI raporu **arka planda** üretilir; arayüz hazır olana kadar yoklayarak gösterir.
+7. **Su başında geçen süre (sensör tahmini):** hayvanın önceki 14 günlük ortalamasıyla (en az 3 ölçüm) karşılaştırılır.
+   Fark en az 5 dakika ve `DRINKING_DEVIATION_THRESHOLD` (varsayılan %35) veya üzerindeyse "Su İçme Süresinde Anormallik
+   (Sensör Tahmini)" uyarısı açılır. Yemlik süresi aynı gün aynı yönde en az %15 değiştiyse "Yemlik süresiyle birlikte değişti,
+   sensör açısı veya genel iştahsızlık kontrol edilmeli" notu eklenir. Aynı yöndeki sapma 7 gün içinde yeniden bildirilmez.
+   Bu sınırlar varsayımdır; gerçek sensör verisiyle ayarlanmalıdır.
+8. **Sürü geneli:** aynı gün ve türde en az 5 hayvanda ve o gün ölçülen hayvanların en az %20'sinde uyarı varsa.
+9. Önemli uyarı açılınca AI raporu **arka planda** üretilir; arayüz hazır olana kadar yoklayarak gösterir.
 
 Eşik ve gün sayısı `.env` üzerinden ayarlanabilir (`DROP_THRESHOLD`, `LOOKBACK_DAYS`). Bunlar yalnızca ani düşüş uyarısını etkiler.

@@ -11,8 +11,9 @@ const weights = require('../services/weights');
 const bodyComposition = require('../services/bodyComposition');
 const { STATUSES, EXIT_TYPES, resolveStatus, withStatus, requireInHerd } = require('../services/animalStatus');
 const { createAnimal, updateMother, validateChoices } = require('../services/animals');
-const { getAnimal, parseParent, checkFamily } = require('../services/pedigree');
+const { getAnimal, parseParent, parseBreedPurity, checkFamily, withCodes, getPedigree, BREED_PURITIES } = require('../services/pedigree');
 const { recordExit, undoExit } = require('../services/herdExit');
+const { getLactation, parseLactationInput } = require('../services/lactation');
 const { today, isValidDate, requirePastDate } = require('../utils/dates');
 const { fail, handle, isEmpty } = require('../utils/http');
 
@@ -20,11 +21,11 @@ const router = express.Router();
 
 // Irk, cinsiyet ve durum seçenekleri (form açılır listeleri için)
 router.get('/options', (req, res) => {
-  res.json({ breedGroups: BREED_GROUPS, genders: GENDERS, statuses: STATUSES, exitTypes: EXIT_TYPES });
+  res.json({ breedGroups: BREED_GROUPS, genders: GENDERS, statuses: STATUSES, exitTypes: EXIT_TYPES, breedPurities: BREED_PURITIES });
 });
 
-// Yanıtlara ırkın verim tipini, yaşı ve güncel durumu ekle
-const withType = (c) => ({ ...withStatus(c), breed_type: breedType(c.breed) });
+// Yanıtlara ırkın verim tipini, yaşı, güncel durumu, anne küpesini ve baba kodunu ekle
+const withType = (c) => ({ ...withCodes(withStatus(c)), breed_type: breedType(c.breed) });
 
 // Erkeklerde süt bilgisi ve süt uyarısı gösterilmez (cinsiyet sonradan düzeltilmiş olabilir)
 const withoutMilk = (c) => (c.gender === 'male' ? { ...c, last_milk: null } : c);
@@ -53,6 +54,11 @@ router.get('/', handle((req, res) => {
   res.json(cows.map(withType).map(withoutMilk).map(withAlerts));
 }));
 
+// Pedigri: 3 kuşak geriye anne-baba ağacı ve annenin ortalama süt verimi
+router.get('/:id/pedigree', handle((req, res) => {
+  res.json(getPedigree(req.params.id));
+}));
+
 // Tek inek profili: temel bilgi + günlük kayıtlar + sağlık geçmişi + uyarılar
 router.get('/:id', (req, res) => {
   const cow = getAnimal(req.params.id);
@@ -71,7 +77,7 @@ router.get('/:id', (req, res) => {
     .all(cow.id);
 
   const herdWide = new Set(openAlerts.listOpen(cow.id).filter((a) => a.herd_wide).map((a) => a.id));
-  const visibleAlerts = cow.gender === 'male' ? alerts.filter((a) => a.alert_type === 'activity') : alerts;
+  const visibleAlerts = cow.gender === 'male' ? alerts.filter((a) => ['activity', 'drinking'].includes(a.alert_type)) : alerts;
 
   res.json({
     ...withType(cow),
@@ -81,6 +87,7 @@ router.get('/:id', (req, res) => {
     withdrawal: cow.gender === 'male' ? getMeatWithdrawal(cow.id) : getMilkWithdrawal(cow.id),
     meat_withdrawal: getMeatWithdrawal(cow.id),
     colostrum: cow.gender === 'male' ? null : getColostrum(cow.id),
+    lactation: getLactation(cow),
     pregnancy: reproduction.getStatus(cow.id),
     reproduction: reproduction.listForCow(cow.id),
     vaccinations: vaccinations.listForCow(cow.id),
@@ -126,6 +133,7 @@ router.put('/:id', handle((req, res) => {
   }
   Object.assign(next, parseParent(req.body, 'mother', cow), parseParent(req.body, 'father', cow));
   checkFamily(next);
+  next.breed_purity = parseBreedPurity(req.body.breed_purity, cow.breed_purity);
   next.status = resolveStatus(next, req.body.status);
   // Doğurmuş veya sağılmış hayvan düve olamaz; yaşa göre düveye dönmüşse durum boş bırakılır
   if (next.status === 'heifer' && (lastCalving(cow.id) || hasMilkRecords(cow.id))) {
@@ -135,6 +143,9 @@ router.put('/:id', handle((req, res) => {
   if (next.status === 'calf' && withStatus(cow).status !== 'calf' && hasAdultRecords(cow.id)) {
     fail(409, 'Süt veya tohumlama kaydı olan hayvan buzağı yapılamaz. Doğum tarihini ve durumu kontrol edin');
   }
+  // Elle girilen laktasyon bilgisi; erkeğe çevrilen hayvanda temizlenir
+  Object.assign(next, parseLactationInput(req.body, next, cow.id));
+  if (next.gender === 'male') Object.assign(next, { last_calving_date: null, lactation_number: 0 });
   if (!isEmpty(current_weight)) {
     requireInHerd(cow);
     next.current_weight = weights.parseWeight(current_weight);
@@ -143,7 +154,8 @@ router.put('/:id', handle((req, res) => {
 
   db.prepare(
     `UPDATE cows SET name = ?, breed = ?, gender = ?, birth_date = ?, status = ?, current_weight = ?, health_status = ?, notes = ?,
-       mother_id = ?, mother_name = ?, father_id = ?, father_name = ?
+       mother_id = ?, mother_name = ?, father_id = ?, father_name = ?, last_calving_date = ?, lactation_number = ?,
+       breed_purity = ?
      WHERE id = ?`
   ).run(
     pick(name, cow.name),
@@ -158,6 +170,9 @@ router.put('/:id', handle((req, res) => {
     next.mother_name,
     next.father_id,
     next.father_name,
+    next.last_calving_date,
+    next.lactation_number,
+    next.breed_purity,
     cow.id
   );
   if (next.breed !== cow.breed) reproduction.refreshDueDates(cow.id);
@@ -168,6 +183,13 @@ router.put('/:id', handle((req, res) => {
 const hasMilkRecords = (cowId) =>
   !!db.prepare('SELECT 1 FROM daily_records WHERE cow_id = ? AND milk_liters IS NOT NULL').get(cowId);
 const hasAdultRecords = (cowId) => reproduction.listForCow(cowId).length > 0 || hasMilkRecords(cowId);
+
+// Doğum Gerçekleşti: { calving_date, calves?, sire_id?, sire_name? }. Gebelik kaydı varsa doğum ona da işlenir.
+router.post('/:id/calving', handle((req, res) => {
+  const result = reproduction.recordCalvingForCow(req.params.id, req.body);
+  const cow = getAnimal(req.params.id);
+  res.status(201).json({ ...result, cow: { ...withType(cow), lactation: getLactation(cow) } });
+}));
 
 // Sürüden çıkar (satıldı / öldü / kesildi). Bütün kayıtlar saklanır.
 router.put('/:id/exit', handle((req, res) => {

@@ -14,15 +14,20 @@ CREATE TABLE IF NOT EXISTS cows (
   current_weight REAL,                             -- Güncel kilo (kg)
   health_status  TEXT    NOT NULL DEFAULT 'saglikli', -- saglikli | hasta | tedavi
   notes          TEXT,
-  -- Soy ağacı: anne/baba sistemdeyse id, değilse yalnızca adı (ör. sperma kodu)
+  -- Soy ağacı: anne/baba sistemdeyse id, değilse yalnızca adı (ör. sperma kodu).
+  -- API'deki mother_ear_tag (anne küpesi) ve father_sire_code (boğa/sperma kodu) bu alanlardan hesaplanır.
   mother_id      INTEGER REFERENCES cows(id),
   mother_name    TEXT,
   father_id      INTEGER REFERENCES cows(id),
   father_name    TEXT,
+  breed_purity   TEXT,                             -- Saf Irk | Melez (NULL = bilinmiyor)
   -- Sürüden ayrılan hayvan silinmez, işaretlenir (NULL = sürüde)
   exit_type      TEXT,                             -- sold | dead | slaughtered
   exit_date      DATE,
   exit_note      TEXT,
+  -- Laktasyon: doğum kaydıyla kendiliğinden güncellenir; satın alınan inekte elle de girilebilir
+  last_calving_date DATE,                          -- Son doğum tarihi (sağım günü bundan hesaplanır)
+  lactation_number  INTEGER NOT NULL DEFAULT 0,    -- Kaçıncı laktasyon (toplam doğum sayısı)
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -54,6 +59,8 @@ CREATE TABLE IF NOT EXISTS daily_records (
   weight_kg   REAL,                                -- (eski) O günkü kilo, artık yazılmıyor
   lying_hours   REAL,                              -- Sensör: günlük yatma süresi (saat)
   feeding_hours REAL,                              -- Sensör: yemlikte geçirilen süre (saat)
+  drinking_minutes REAL,                           -- Boyun sensörü TAHMİNİ: su başında geçen süre (dakika, litre değil)
+  drinking_visits  INTEGER,                        -- Boyun sensörü TAHMİNİ: su başına gidiş sayısı
   created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (cow_id) REFERENCES cows(id) ON DELETE CASCADE,
   UNIQUE (cow_id, record_date)                     -- Aynı güne mükerrer kayıt engeli
@@ -61,6 +68,7 @@ CREATE TABLE IF NOT EXISTS daily_records (
 
 -- Akıllı uyarı + yapay zeka raporu kayıtları
 -- alert_type: milk_drop (ani düşüş) | milk_trend (30 günlük düşüş) | activity (yatma/yemlik sapması)
+--             | drinking (su başında geçen sürede sapma, sensör tahmini)
 -- Süt uyarılarında sayısal alanlar, davranış uyarısında details (JSON) doludur.
 CREATE TABLE IF NOT EXISTS alerts (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -72,7 +80,7 @@ CREATE TABLE IF NOT EXISTS alerts (
   drop_percent  REAL,                              -- Düşüş yüzdesi
   details       TEXT,                              -- Davranış sapmaları (JSON)
   priority      TEXT    NOT NULL DEFAULT 'high',   -- high (önemli) | watch (takip)
-  cause         TEXT,                              -- heat | heat_or_health (kızgınlık da olabilir) | late_pregnancy
+  cause         TEXT,                              -- heat | heat_or_health (kızgınlık da olabilir) | late_pregnancy | late_lactation
   ai_report     TEXT,                              -- Yapay zeka analizi (Markdown)
   ai_status     TEXT    NOT NULL DEFAULT 'bekliyor', -- bekliyor | hazir | hata | yok (rapor üretilmez)
   is_read       INTEGER NOT NULL DEFAULT 0,
@@ -109,7 +117,7 @@ CREATE TABLE IF NOT EXISTS reproduction_records (
   expected_calving_date DATE    NOT NULL,          -- Tohumlama + ırka göre gebelik süresi
   actual_calving_date   DATE,                      -- Gerçekleşen doğum (girilince uyarılar kapanır)
   sire_id               INTEGER REFERENCES cows(id), -- Boğa sistemdeyse
-  sire_name             TEXT,                      -- Değilse boğanın adı veya sperma kodu
+  sire_name             TEXT,                      -- Değilse boğanın adı veya sperma kodu (API'de sire_code)
   created_at            TEXT    NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (cow_id) REFERENCES cows(id) ON DELETE CASCADE,
   UNIQUE (cow_id, insemination_date)
@@ -157,6 +165,20 @@ CREATE TABLE IF NOT EXISTS body_compositions (
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (cow_id) REFERENCES cows(id) ON DELETE CASCADE,
   UNIQUE (cow_id, measured_date)
+);
+
+-- Günlük / aylık / yıllık raporlar. Aynı dönem yeniden üretilirse satır güncellenir (version artar).
+-- period_label: '2026-12-15' | '2026-12' | '2026'. payload_json: üretildiği andaki bütün rapor verisi.
+CREATE TABLE IF NOT EXISTS reports_history (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_type   TEXT    NOT NULL,                  -- daily | monthly | annual
+  period_label  TEXT    NOT NULL,
+  payload_json  TEXT    NOT NULL,
+  ai_summary    TEXT,                              -- Yapay zeka yönetici özeti (aylık/yıllık; anahtar yoksa boş)
+  ai_status     TEXT    NOT NULL DEFAULT 'yok',    -- bekliyor | hazir | hata | yok
+  version       INTEGER NOT NULL DEFAULT 1,
+  created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (report_type, period_label)
 );
 
 -- Okunan bildirimler (bildirimin kendisi güncel görevlerden hesaplanır)

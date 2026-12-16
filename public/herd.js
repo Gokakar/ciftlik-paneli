@@ -17,6 +17,7 @@ async function loadDashboard() {
     loadPanel('reproStats', '/api/reproduction/stats', reproStatsHtml),
     checkNotifications(),
     loadAlertPanel(),
+    loadReports(),
   ]);
 }
 
@@ -166,20 +167,32 @@ function withdrawalBanner(cow) {
 function activitySection(records) {
   const measured = records.filter((r) => r.lying_hours != null || r.feeding_hours != null);
   const last = measured[measured.length - 1];
-  const tile = (label, value, cls) => `
+  const drank = records.filter((r) => r.drinking_minutes != null || r.drinking_visits != null);
+  const water = drank[drank.length - 1];
+  const tile = (label, value, unit, cls) => `
     <div class="${cls} rounded-lg p-3 text-center">
-      <div class="text-xs">${label}</div><div class="text-lg font-bold">${value != null ? value + ' saat' : '—'}</div>
+      <div class="text-xs">${label}</div><div class="text-lg font-bold">${value != null ? value + ' ' + unit : '—'}</div>
     </div>`;
+  const behaviour = last ? `
+    <div class="grid grid-cols-2 gap-3">
+      ${tile('Yatma', last.lying_hours, 'saat', 'bg-indigo-50 text-indigo-700')}
+      ${tile('Yemlikte', last.feeding_hours, 'saat', 'bg-amber-50 text-amber-800')}
+    </div>
+    <p class="text-xs text-slate-500 mt-2">Son ölçüm: ${trDate(last.record_date)}. Önceki günler Kayıtlar sekmesinde.</p>` : '';
+  const drinking = water ? `
+    <div class="flex items-center gap-2 mt-4 mb-2">
+      <b class="text-sm">Su içme</b>
+      <span class="tag tag-blue" title="Boyun sensörü (MPU6050) baş açısından su başında geçen süreyi tahmin eder. Litre ölçümü değildir.">Sensör Tahmini</span>
+    </div>
+    <div class="grid grid-cols-2 gap-3">
+      ${tile('Su başında', water.drinking_minutes, 'dk', 'bg-sky-50 text-sky-800')}
+      ${tile('Su başına gidiş', water.drinking_visits, 'kez', 'bg-sky-50 text-sky-800')}
+    </div>
+    <p class="text-xs text-slate-500 mt-2">Son ölçüm: ${trDate(water.record_date)}. Litre ölçümü değildir; hayvanın kendi önceki günleriyle karşılaştırılır.</p>` : '';
   return `
     <div class="card">
-      <div class="card-head">${sectionTitle('sensor', 'Yatma ve Yemlik Süresi')}</div>
-      ${last ? `
-        <div class="grid grid-cols-2 gap-3">
-          ${tile('Yatma', last.lying_hours, 'bg-indigo-50 text-indigo-700')}
-          ${tile('Yemlikte', last.feeding_hours, 'bg-amber-50 text-amber-800')}
-        </div>
-        <p class="text-xs text-slate-500 mt-2">Son ölçüm: ${trDate(last.record_date)}. Önceki günler Kayıtlar sekmesinde.</p>`
-      : '<p class="empty">Henüz sensör verisi yok.</p>'}
+      <div class="card-head">${sectionTitle('sensor', 'Sensör: Yatma, Yemlik ve Su')}</div>
+      ${behaviour || drinking ? behaviour + drinking : '<p class="empty">Henüz sensör verisi yok.</p>'}
     </div>`;
 }
 
@@ -266,7 +279,8 @@ function openInsemination(cowId) {
   showModal('Tohumlama Ekle', `
     ${selectField('İnek *', 'cow_id', females.map((c) => [c.id, cowLabel(c)]))}
     ${pastDateField('Tohumlama Tarihi *', 'insemination_date', true, today())}
-    ${parentField('sire', 'Boğa veya sperma')}
+    ${parentField('sire', 'Boğa veya sperma kodu')}
+    <p class="text-xs text-slate-500 -mt-2 mb-3">Boğa ineğin babası, dedesi, yavrusu veya kardeşiyse akrabalı yetiştirme uyarısı çıkar.</p>
     ${field('Kaçıncı tohumlama (boşsa otomatik)', 'attempt_number', 'number', false, '', 'min="1"')}
     ${selectField('Gebelik Durumu', 'is_pregnant', [['', 'Sonuç bekleniyor'], ['1', 'Gebe'], ['0', 'Gebe değil']])}
     <p class="text-xs text-slate-500 mb-2">Beklenen doğum tarihi ırkın ortalama gebelik süresine göre hesaplanır (ör. Holstein 279, Simental ve Esmer 287 gün).</p>

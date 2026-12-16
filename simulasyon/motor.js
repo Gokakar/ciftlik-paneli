@@ -89,6 +89,7 @@ class Simulation {
     this.weighings = { total: 0, confirmed: 0, calves: 0 };
     this.scenarios = buildScenarios(startDate, totalDays);
     this.feedProblem = null; // { intake, until }
+    this.waterProblem = null; // { factor, until }: suluk arızası
     this.sensorOutage = null; // { until, missed: [{ date, rows }] }
     this.readNotices = new Set();
     this.noticeStages = {}; // "tür|hayvan|tarih" → görülen aşamalar
@@ -125,7 +126,7 @@ class Simulation {
       // Şifre ve cihaz anahtarı boş: sanal sunucu yalnızca bu bilgisayardan çağrılır, .env'deki değerler kullanılmaz.
       env: {
         ...process.env, DB_PATH: this.dbPath, PORT: String(this.port), SIM_DATE: this.date, ANTHROPIC_API_KEY: '',
-        PANEL_PASSWORD: '', DEVICE_API_KEY: '', COLOSTRUM_DAYS: String(COLOSTRUM_DAYS),
+        PANEL_PASSWORD: '', DEVICE_API_KEY: '', COLOSTRUM_DAYS: String(COLOSTRUM_DAYS), REPORT_SCHEDULE: 'off',
       },
       silent: true,
     });
@@ -273,6 +274,8 @@ class Simulation {
       current_weight: a.sysWeight ?? '',
       ...(a.dam ? { mother_id: a.dam.id } : {}),
       ...(a.sire ? this.sireForm('father', a.sire) : {}),
+      // Başlangıçtaki (veya satın alınan) doğurmuş inek: son doğum tarihi ve laktasyon sayısı elle girilir
+      ...(a.firstCalving ? { last_calving_date: a.firstCalving, lactation_number: a.firstLactations } : {}),
     };
   }
 
@@ -304,6 +307,10 @@ class Simulation {
       sneaky: 1,
       dryDay: def.group === 'kuru' ? 0 : null,
       calvedDay: null,
+      drinkAlerts: {}, // tarih → { dir: 1 | -1, withFeeding } (su içme uyarısı)
+      // Sisteme elle girilen son doğum (sağım günü bundan hesaplanır) ve o güne kadarki laktasyon sayısı
+      firstCalving: def.parity >= 1 && def.dim != null ? addDays(this.date, -def.dim) : null,
+      firstLactations: def.parity >= 1 && def.dim != null ? def.parity : 0,
       today: {},
     };
     a.index = index;
@@ -379,7 +386,7 @@ class Simulation {
       durum: STATUS_OF_GROUP[a.group],
       kilo: a.sysWeight,
       tohumlama: a.inseminations.map((i) => [i.id, i.result, i.calved]).sort((x, y) => x[0] - y[0]),
-      uyari: a.alertDates.length + a.trendDates.length + Object.keys(a.behavior).length,
+      uyari: a.alertDates.length + a.trendDates.length + Object.keys(a.behavior).length + Object.keys(a.drinkAlerts).length,
       arinma: [...a.withdrawals].sort(),
     };
     const actual = {
@@ -442,7 +449,20 @@ class Simulation {
   meatWithdrawal(a) { return a.meatUntil && a.meatUntil >= this.date ? a.meatUntil : null; }
   // Verilen güne kadarki son doğum
   lastCalving(a, date = this.date) {
-    return a.inseminations.map((i) => i.calved).filter((d) => d && d <= date).sort().pop() || null;
+    return [a.firstCalving, ...a.inseminations.map((i) => i.calved)].filter((d) => d && d <= date).sort().pop() || null;
+  }
+  // Sağım günü (son doğumdan bu yana geçen gün); doğum bilinmiyorsa null
+  dimOf(a, date = this.date) {
+    const calved = this.lastCalving(a, date);
+    return calved ? daysBetween(calved, date) : null;
+  }
+  // Panelde beklenen laktasyon bilgisi: [laktasyon sayısı, sağım günü, evre]
+  expectedLactation(a) {
+    if (a.gender !== 'female' || !['sagmal', 'kuru'].includes(a.group)) return null;
+    const count = a.firstLactations + a.inseminations.filter((i) => i.calved).length;
+    if (a.group === 'kuru') return [count, null, 'dry'];
+    const dim = this.dimOf(a);
+    return [count, dim, dim == null ? null : dim <= 100 ? 'early' : dim <= 200 ? 'mid' : 'late'];
   }
   colostrumUntil(a) {
     const calved = this.lastCalving(a);
@@ -511,7 +531,10 @@ class Simulation {
     const [first, middle, last] = periods.map((p) => p.reduce((x, y) => x + y, 0) / p.length);
     const drop = first - last;
     const steady = first - middle >= drop * 0.2 && middle - last >= drop * 0.2;
-    return drop / first >= 0.15 && steady ? (drop / first) * 100 : null;
+    // Erken laktasyonda (0–100. gün) %10, diğer dönemlerde %15
+    const dim = this.dimOf(a);
+    const threshold = dim != null && dim <= 100 ? 0.1 : 0.15;
+    return drop / first >= threshold && steady ? (drop / first) * 100 : null;
   }
 
   // Ölçümün önceki 14 günün (en az 3 ölçüm) ortalamasından farkı: saat ve oran
@@ -524,7 +547,7 @@ class Simulation {
     }
     if (!row || row[key] == null || values.length < 3) return null;
     const avg = values.reduce((x, y) => x + y, 0) / values.length;
-    return { diff: row[key] - avg, ratio: (row[key] - avg) / avg };
+    return { avg, diff: row[key] - avg, ratio: (row[key] - avg) / avg };
   }
 
   // Kural: 2 saatten veya %25'ten fazla (ve en az yarım saat) sapma. Önemli sayılması için iki ölçüm birlikte sapmalı,
@@ -573,6 +596,7 @@ class Simulation {
     for (const a of this.animals) a.today = {};
 
     await this.morningNotices();
+    await this.checkPeriodReports();
     for (const s of this.scenarios.filter((x) => x.day === this.day)) await this.runScenario(s);
     for (const s of this.manual.splice(0)) await this.runScenario({ ...s, title: 'Senin başlattığın: ' + s.title });
     life.updateClimate(this);
@@ -585,10 +609,149 @@ class Simulation {
     const feed = await this.feeding();
     await this.verifyState();
 
+    if (this.day % 7 === 0) await this.checkDailyReport();
+
     this.growAndRecover();
     this.observeAlerts();
     this.snapshotSeries({ milk: milk.milk, feed: r1(feed) });
     if (this.day === this.totalDays) await this.finish();
+  }
+
+  // ---- Raporlar: panelin hesapladığı rakamlar simülasyonun kendi defteriyle (a.days) karşılaştırılır ----
+  milkLedger(start, end) {
+    let total = 0;
+    let cowDays = 0;
+    const perCow = new Map();
+    for (const a of [...this.animals, ...this.departed]) {
+      for (const [date, row] of Object.entries(a.days)) {
+        if (date < start || date > end || row.milk == null) continue;
+        total += row.milk;
+        cowDays++;
+        const c = perCow.get(a) || { sum: 0, n: 0 };
+        c.sum += row.milk;
+        c.n++;
+        perCow.set(a, c);
+      }
+    }
+    return { total: cowDays ? r1(total) : null, cowDays, cows: perCow.size, avg: cowDays ? r1(total / cowDays) : null, perCow };
+  }
+
+  checkMilkBlock(category, m, mine, prev, label) {
+    const pct = (cur, old) => (cur != null && old != null && old > 0 ? r1(((cur - old) / old) * 100) : null);
+    const eq = (a, b, tol) => (b == null ? a == null : near(a, b, tol));
+    const change = pct(mine.total, prev.total);
+    this.check(category,
+      eq(m.total_liters, mine.total, 0.101) && m.cow_days === mine.cowDays && m.milked_cows === mine.cows
+        && eq(m.previous.total_liters, prev.total, 0.101) && m.previous.cow_days === prev.cowDays && eq(m.change_percent, change, 0.15),
+      `${label}: sistem ${m.total_liters} L / ${m.cow_days} kayıt / önceki ${m.previous.total_liters} L / değişim ${m.change_percent}; ` +
+      `defter ${mine.total} L / ${mine.cowDays} kayıt / önceki ${prev.total} L / değişim ${change}`);
+  }
+
+  // Bugünün günlük raporu: süt toplamı, önceki güne göre değişim ve sütü tanka aktarılmayacak inekler
+  async checkDailyReport() {
+    const r = await this.must('POST', '/reports/generate', { type: 'daily', period: this.date });
+    const yesterday = addDays(this.date, -1);
+    this.checkMilkBlock('Günlük rapor', r.payload.milk, this.milkLedger(this.date, this.date), this.milkLedger(yesterday, yesterday), this.date);
+    const expected = this.animals.filter((a) => !this.isMale(a))
+      .map((a) => (this.activeWithdrawal(a) ? `${a.id}:antibiyotik` : this.colostrumUntil(a) ? `${a.id}:ağız sütü` : null))
+      .filter(Boolean).sort();
+    const actual = r.payload.withdrawals.map((w) => `${w.cow_id}:${w.reason}`).sort();
+    this.check('Günlük rapor', same(actual, expected), `tanka aktarılmayacak: sistem ${actual}, defter ${expected}`);
+    this.check('Günlük rapor', r.ai_status === 'yok' && r.payload.partial === false, `yapay zeka durumu ${r.ai_status}`);
+  }
+
+  // Ayın ilk günü geçen ayın, yılın ilk günü geçen yılın raporu (dönem bitmiş, kayıtlar tam)
+  async checkPeriodReports() {
+    if (this.day <= 1) return;
+    const yesterday = addDays(this.date, -1);
+    if (this.date.slice(8) === '01') await this.checkMonthlyReport(yesterday.slice(0, 7));
+    if (this.date.slice(5) === '01-01') await this.checkAnnualReport(yesterday.slice(0, 4));
+  }
+
+  async checkMonthlyReport(month) {
+    const r = await this.must('POST', '/reports/generate', { type: 'monthly', period: month });
+    const p = r.payload;
+    const start = `${month}-01`;
+    const end = addDays(this.date, -1);
+    const prevEnd = addDays(start, -1);
+    const prevStart = `${prevEnd.slice(0, 7)}-01`;
+    const mine = this.milkLedger(start, end);
+    this.checkMilkBlock('Aylık rapor', p.milk, mine, this.milkLedger(prevStart, prevEnd), month);
+    this.check('Aylık rapor', p.partial === false && p.start === start && p.end === end && near(p.milk.avg_per_cow_day ?? -1, mine.avg ?? -1, 0.101)
+      && near(p.milk.daily.reduce((s, d) => s + d.total_liters, 0), mine.total ?? 0, 0.05 * p.milk.daily.length + 0.1),
+      `${month}: dönem ${p.start}–${p.end} (kısmi: ${p.partial}), ortalama ${p.milk.avg_per_cow_day} / defter ${mine.avg}`);
+
+    // Tohumlama sonuçları
+    const services = [...this.animals, ...this.departed].flatMap((a) => a.inseminations).filter((i) => i.date >= start && i.date <= end);
+    const count = (v) => services.filter((i) => i.result === v).length;
+    const known = count(1) + count(0);
+    const rate = known ? r1((count(1) / known) * 100) : null;
+    const rp = p.reproduction;
+    this.check('Aylık rapor', rp.inseminations === services.length && rp.pregnant === count(1) && rp.not_pregnant === count(0)
+      && rp.pending === count(null) && (rate === null ? rp.pregnancy_rate === null : near(rp.pregnancy_rate, rate, 0.051)),
+      `${month} tohumlama: sistem ${JSON.stringify(rp)}, defter ${services.length}/${count(1)}/${count(0)}/${count(null)} %${rate}`);
+
+    // En yüksek / en düşük verimli: dönemin en az yarısında kaydı olanlar
+    const minDays = Math.ceil((daysBetween(start, end) + 1) * 0.5);
+    const ranked = [...mine.perCow].filter(([, c]) => c.n >= minDays)
+      .map(([a, c]) => ({ tag: a.tag, avg: Math.round((c.sum / c.n) * 1000) / 1000 }))
+      .sort((x, y) => y.avg - x.avg || (x.tag < y.tag ? -1 : 1));
+    const top = ranked.slice(0, 3).map((x) => x.tag);
+    const bottom = ranked.slice(Math.max(3, ranked.length - 3)).reverse().map((x) => x.tag);
+    const tags = (list) => list.map((c) => c.tag_number);
+    this.check('Aylık rapor', p.ranking.min_days === minDays && same(tags(p.ranking.top), top) && same(tags(p.ranking.bottom), bottom),
+      `${month} sıralama: sistem ${tags(p.ranking.top)} / ${tags(p.ranking.bottom)}, defter ${top} / ${bottom}`);
+    this.check('Aylık rapor', p.feed.fresh_kg > 0 && p.feed.kg_per_liter > 0, `${month} yem tahmini: ${JSON.stringify(p.feed)}`);
+    this.reportsChecked = (this.reportsChecked || 0) + 1;
+  }
+
+  async checkAnnualReport(year) {
+    const r = await this.must('POST', '/reports/generate', { type: 'annual', period: year });
+    const p = r.payload;
+    const start = `${year}-01-01`;
+    const end = `${year}-12-31`;
+    const mine = this.milkLedger(start, end);
+    this.checkMilkBlock('Yıllık rapor', p.milk, mine, this.milkLedger(`${year - 1}-01-01`, `${year - 1}-12-31`), year);
+    const months = p.milk.months.map((m) => {
+      const monthEnd = addDays(addDays(`${m.month}-01`, 32).slice(0, 7) + '-01', -1);
+      const own = this.milkLedger(`${m.month}-01`, monthEnd);
+      return near(m.total_liters ?? -1, own.total ?? -1, 0.101) && m.cow_days === own.cowDays;
+    });
+    this.check('Yıllık rapor', p.partial === false && months.length === 12 && months.every(Boolean), `${year} aylık toplamlar: ${months}`);
+
+    // Laktasyon sırasına göre: defterdeki laktasyon = başlangıçtaki laktasyon + o güne kadarki doğumlar
+    const groups = {};
+    for (const [a] of mine.perCow) {
+      for (const [date, row] of Object.entries(a.days)) {
+        if (date < start || date > end || row.milk == null) continue;
+        const n = (a.firstLactations || 0) + a.inseminations.filter((i) => i.calved && i.calved <= date).length;
+        const key = n < 1 ? 'unknown' : n >= 3 ? '3+' : String(n);
+        groups[key] = (groups[key] || 0) + row.milk;
+      }
+    }
+    const actual = Object.fromEntries(p.lactation.by_parity.map((g) => [g.group, g.total_liters]));
+    const keys = [...new Set([...Object.keys(groups), ...Object.keys(actual)])];
+    this.check('Yıllık rapor', keys.every((k) => near(actual[k] ?? -1, groups[k] == null ? -1 : r1(groups[k]), 0.101)),
+      `${year} laktasyon sırasına göre: sistem ${JSON.stringify(actual)}, defter ${JSON.stringify(Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, r1(v)])))}`);
+    const phaseSum = p.lactation.by_phase.reduce((s, g) => s + g.total_liters, 0);
+    this.check('Yıllık rapor', near(phaseSum, mine.total ?? 0, 0.5), `${year} evre toplamı ${phaseSum}, defter ${mine.total}`);
+
+    // Sürü: doğanlar ve ayrılanlar
+    // Senaryoların eklediği geçici deneme hayvanları (extraLeft) defterde yoktur; doğum ve ayrılma bilgileri panelden alınır
+    const extras = [];
+    for (const id of this.extraLeft) {
+      const c = (await this.call('GET', '/cows/' + id)).b;
+      extras.push({ birthDate: c.birth_date, gender: c.gender, left: { type: c.exit_type, date: c.exit_date } });
+    }
+    const everyone = [...this.animals, ...this.departed, ...extras];
+    const born = everyone.filter((a) => !a.hideBirthDate && a.birthDate && a.birthDate >= start && a.birthDate <= end);
+    const left = [...this.departed, ...extras].filter((a) => a.left.date >= start && a.left.date <= end);
+    const exits = (type) => left.filter((a) => a.left.type === type).length;
+    const g = p.herd;
+    this.check('Yıllık rapor', g.births.total === born.length && g.births.female === born.filter((a) => !this.isMale(a)).length
+      && g.exits.total === left.length && g.exits.sold === exits('sold') && g.exits.dead === exits('dead') && g.exits.slaughtered === exits('slaughtered'),
+      `${year} sürü: sistem doğan ${g.births.total} (${g.births.female} dişi), ayrılan ${JSON.stringify(g.exits)}; defter doğan ${born.length}, ayrılan ${left.length} (satış ${exits('sold')}, ölüm ${exits('dead')}, kesim ${exits('slaughtered')})`);
+    this.reportsChecked = (this.reportsChecked || 0) + 1;
   }
 
   async runScenario(s) {
@@ -729,7 +892,10 @@ class Simulation {
         const pregnancy = this.activePregnancy(a);
         const pregnantDays = pregnancy ? daysBetween(pregnancy.date, this.date) : 0;
         const late = pregnantDays >= 120;
-        this.addOpenAlert(a, trend, late && expectedTrend < 25 ? 'watch' : 'high', late ? 'late_pregnancy' : null, '30 günlük düşüş');
+        const dim = this.dimOf(a);
+        const lateLactation = dim != null && dim > 200; // geç laktasyonda kademeli azalma beklenir
+        this.addOpenAlert(a, trend, (late || lateLactation) && expectedTrend < 25 ? 'watch' : 'high',
+          late ? 'late_pregnancy' : lateLactation ? 'late_lactation' : null, '30 günlük düşüş');
         if (trend.priority === 'high') this.trendAlerts = (this.trendAlerts || 0) + 1;
         if (trend.priority === 'high' && !a.sick && !a.sneakyUntil && a.sneaky === 1 && pregnantDays >= 120) {
           this.naturalTrends = (this.naturalTrends || 0) + 1;
@@ -775,7 +941,8 @@ class Simulation {
 
   async postActivity(a, date, row) {
     const res = await this.must('POST', '/sensors/activity', {
-      earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding, record_date: date,
+      earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding,
+      drinking_minutes: row.drinking, drinking_visits: row.visits, record_date: date,
     });
     return this.checkActivity(a, date, row, res);
   }
@@ -804,7 +971,54 @@ class Simulation {
       this.addOpenAlert(a, res.alert, expected.priority, expected.cause, 'davranış');
     }
     if (expected && date === this.date) Object.assign(a.today, { behavior: true, behaviorPriority: expected.priority, behaviorCause: expected.cause });
+    this.checkDrinking(a, date, res);
     return res;
+  }
+
+  // Kural: su başında geçen süre önceki 14 günün (en az 3 ölçüm) ortalamasından %35'ten ve 5 dakikadan fazla saptı.
+  // Son 7 günde aynı yönde uyarı verildiyse yenisi açılmaz. Yemlik süresi aynı yönde en az %15 değiştiyse not eklenir.
+  expectedDrinking(a, date) {
+    const c = this.change(a, date, 'drinking');
+    if (!c || !(c.avg > 0) || Math.abs(c.diff) < 5 - 1e-6 || Math.abs(c.ratio) < 0.35 - 1e-8) return null;
+    const dir = Math.sign(c.diff);
+    const feeding = this.change(a, date, 'feeding');
+    const feedingPercent = feeding && feeding.ratio !== null ? Math.round(feeding.ratio * 1000) / 10 : null;
+    const withFeeding = feedingPercent !== null && feedingPercent * c.diff > 0 && Math.abs(feedingPercent) >= 15;
+    const repeat = [1, 2, 3, 4, 5, 6].some((ago) => a.drinkAlerts[addDays(date, -ago)]?.dir === dir);
+    return { dir, withFeeding, repeat, percent: (c.diff / c.avg) * 100 };
+  }
+
+  checkDrinking(a, date, res) {
+    const expected = this.expectedDrinking(a, date);
+    const existing = a.drinkAlerts[date];
+    const shouldExist = !!expected && (!expected.repeat || !!existing);
+    const actual = res.drinking_alert;
+    const details = actual && JSON.parse(actual.details);
+    this.check('Su içme uyarısı', shouldExist
+      ? !!actual && Math.sign(details.diff_minutes) === expected.dir && details.with_feeding === expected.withFeeding
+        && near(details.diff_percent, expected.percent, 0.051) && actual.priority === 'high'
+      : actual === null,
+    `${a.name} ${date}: sistem ${actual ? JSON.stringify(details) : 'uyarı yok'}, olması gereken ${shouldExist ? JSON.stringify(expected) : 'uyarı yok'}`);
+    if (!shouldExist) {
+      if (existing) {
+        // Aynı gün gelen yeni ölçüm normale döndüyse okunmamış uyarı kalkar
+        delete a.drinkAlerts[date];
+        a.openAlerts = a.openAlerts.filter((x) => x.type !== 'drinking' || x.date !== date);
+        this.alertDays[date + '|drinking']?.delete(a.id);
+      }
+      return;
+    }
+    if (!actual) return;
+    a.drinkAlerts[date] = { dir: expected.dir, withFeeding: expected.withFeeding };
+    if (existing) {
+      a.openAlerts = a.openAlerts.filter((x) => x.id !== actual.id);
+      this.alertDays[date + '|drinking']?.delete(a.id);
+    } else {
+      this.stats.drinkingAlerts++;
+      if (a.sick) { this.stats.drinkingSick++; a.sick.drinkingAlert = true; }
+      if (expected.withFeeding) this.stats.drinkingWithFeeding++;
+    }
+    this.addOpenAlert(a, actual, 'high', null, 'su içme');
   }
 
   // Gerçek sensörler gibi hepsi aynı anda gönderir
@@ -850,7 +1064,10 @@ class Simulation {
     if (type === 'milk_trend' || affected < 5) return false;
     const measured = [...this.animals, ...this.departed].filter((a) => {
       const row = a.days[date];
-      return row && (type === 'milk_drop' ? row.milk != null : row.lying != null || row.feeding != null);
+      if (!row) return false;
+      if (type === 'milk_drop') return row.milk != null;
+      if (type === 'drinking') return row.drinking != null;
+      return row.lying != null || row.feeding != null;
     }).length;
     return affected >= measured * 0.2;
   }
@@ -1057,8 +1274,9 @@ class Simulation {
       agizSutu: this.colostrumUntil(a),
       tartim: a.plan ? a.plan.next : null,
       gebelik: status,
-      uyari: [a.alertDates, a.trendDates, Object.keys(a.behavior)].map((list) => list.length),
-      kayit: mine ? [mine.milk ?? null, mine.lying ?? null, mine.feeding ?? null] : null,
+      uyari: [a.alertDates, a.trendDates, Object.keys(a.behavior), Object.keys(a.drinkAlerts)].map((list) => list.length),
+      kayit: mine ? [mine.milk ?? null, mine.lying ?? null, mine.feeding ?? null, mine.drinking ?? null, mine.visits ?? null] : null,
+      laktasyon: this.expectedLactation(a),
     };
     const actual = {
       kilo: c.current_weight,
@@ -1070,8 +1288,9 @@ class Simulation {
       agizSutu: c.colostrum ? c.colostrum.until : null,
       tartim: c.weight_plan ? c.weight_plan.next_date : null,
       gebelik: c.pregnancy.status,
-      uyari: ['milk_drop', 'milk_trend', 'activity'].map((type) => c.alerts.filter((x) => x.alert_type === type).length),
-      kayit: rec ? [rec.milk_liters, rec.lying_hours, rec.feeding_hours] : null,
+      uyari: ['milk_drop', 'milk_trend', 'activity', 'drinking'].map((type) => c.alerts.filter((x) => x.alert_type === type).length),
+      kayit: rec ? [rec.milk_liters, rec.lying_hours, rec.feeding_hours, rec.drinking_minutes, rec.drinking_visits] : null,
+      laktasyon: c.lactation ? [c.lactation.lactation_number, c.lactation.dim, c.lactation.phase] : null,
     };
     const diff = Object.keys(expected).filter((k) => !same(expected[k], actual[k]));
     this.check('Hayvan kayıtları', !diff.length,
@@ -1079,8 +1298,11 @@ class Simulation {
   }
 
   checkDays(a, c, label) {
-    const actual = c.records.map((r) => [r.record_date, r.milk_liters, r.lying_hours, r.feeding_hours]);
-    const expected = Object.keys(a.days).sort().map((d) => [d, a.days[d].milk ?? null, a.days[d].lying ?? null, a.days[d].feeding ?? null]);
+    const actual = c.records.map((r) => [r.record_date, r.milk_liters, r.lying_hours, r.feeding_hours, r.drinking_minutes, r.drinking_visits]);
+    const expected = Object.keys(a.days).sort().map((d) => {
+      const x = a.days[d];
+      return [d, x.milk ?? null, x.lying ?? null, x.feeding ?? null, x.drinking ?? null, x.visits ?? null];
+    });
     this.check('Veri kaybı yok', same(actual, expected), `${label}, ${a.name}: sistemde ${actual.length}, defterde ${expected.length} kayıt var veya değerler farklı`);
   }
 
@@ -1113,6 +1335,10 @@ class Simulation {
     if (this.feedProblem && this.day >= this.feedProblem.until) {
       this.event('bilgi', '🌾', 'Bozuk yem atıldı, iştah normale dönüyor');
       this.feedProblem = null;
+    }
+    if (this.waterProblem && this.day >= this.waterProblem.until) {
+      this.event('bilgi', '🚰', 'Suluk onarıldı');
+      this.waterProblem = null;
     }
   }
 

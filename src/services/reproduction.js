@@ -3,10 +3,10 @@ const db = require('../db');
 const { gestationDays } = require('../breeds');
 const { createAnimal } = require('./animals');
 const { isCalf, currentStatus, requireInHerd } = require('./animalStatus');
-const { lastCalving, updateStatusAfterCalving } = require('./calving');
-const { getAnimal, parseParent, checkSire } = require('./pedigree');
+const { SAME_CALVING_DAYS, lastCalving, registerCalving, updateStatusAfterCalving } = require('./calving');
+const { getAnimal, parseParent, checkSire, confirmInbreeding } = require('./pedigree');
 const { today, isValidDate, requirePastDate, addDays, daysUntil } = require('../utils/dates');
-const { fail } = require('../utils/http');
+const { fail, toBool } = require('../utils/http');
 
 const MAX_CALVES = 4;
 
@@ -20,7 +20,7 @@ const getRecord = (id) => db.prepare('SELECT * FROM reproduction_records WHERE i
 function listForCow(cowId) {
   return db
     .prepare(
-      `SELECT r.*, s.tag_number AS sire_tag, s.name AS sire_animal_name
+      `SELECT r.*, s.tag_number AS sire_tag, s.name AS sire_animal_name, COALESCE(s.tag_number, r.sire_name) AS sire_code
        FROM reproduction_records r LEFT JOIN cows s ON s.id = r.sire_id
        WHERE r.cow_id = ? ORDER BY r.insemination_date DESC`
     )
@@ -102,6 +102,8 @@ function createInsemination(body) {
   }
   const sire = parseParent(body, 'sire');
   checkSire(sire.sire_id, date);
+  // Boğa ineğin babası, dedesi, yavrusu veya kardeşiyse kullanıcı onaylamadan kaydedilmez (forceSave: true)
+  const inbreeding = confirmInbreeding(cow, sire, toBool(body.forceSave));
 
   const info = db
     .prepare(
@@ -110,7 +112,7 @@ function createInsemination(body) {
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
     .run(cow.id, date, attempt, pregnant, addDays(date, gestationDays(cow.breed)), sire.sire_id, sire.sire_name);
-  return getRecord(info.lastInsertRowid);
+  return { ...getRecord(info.lastInsertRowid), inbreeding_relations: inbreeding };
 }
 
 // Gebelik muayenesi sonucunu işler
@@ -144,18 +146,58 @@ function recordCalving(id, body) {
   if (!isValidDate(date) || date > today() || date <= rec.insemination_date) {
     fail(400, 'Doğum tarihi tohumlamadan sonra ve en geç bugün olmalı');
   }
-  const calves = body.calves ?? [];
-  if (!Array.isArray(calves) || calves.length > MAX_CALVES) fail(400, `Bir doğumda en fazla ${MAX_CALVES} buzağı eklenebilir`);
+  const calves = parseCalves(body);
   const sire = parseParent(body, 'sire', rec);
   checkSire(sire.sire_id, rec.insemination_date);
 
   const added = db.transaction(() => {
     db.prepare('UPDATE reproduction_records SET actual_calving_date = ?, sire_id = ?, sire_name = ? WHERE id = ?')
       .run(date, sire.sire_id, sire.sire_name, rec.id);
+    registerCalving(rec.cow_id, date);
     updateStatusAfterCalving(rec.cow_id, date);
     return calves.map((calf, i) => addCalf(calf ?? {}, i, { ...rec, ...sire }, date));
   })();
   return { ...getRecord(rec.id), calves: added };
+}
+
+function parseCalves(body) {
+  const calves = body.calves ?? [];
+  if (!Array.isArray(calves) || calves.length > MAX_CALVES) fail(400, `Bir doğumda en fazla ${MAX_CALVES} buzağı eklenebilir`);
+  return calves;
+}
+
+/**
+ * "Doğum Gerçekleşti": devam eden gebelik kaydı varsa doğum o kayda girilir (recordCalving).
+ * Yoksa (ör. tohumlaması sisteme girilmemiş kurudaki inek) doğum yalnızca ineğe işlenir.
+ * Her iki yolda laktasyon sayısı 1 artar, son doğum tarihi güncellenir ve son 60 gündeki doğumda inek sağmal olur.
+ * body: { calving_date, calves?, sire_id?, sire_name? }
+ */
+function recordCalvingForCow(cowId, body) {
+  const cow = requireInHerd(getAnimal(Number(cowId)));
+  if (cow.gender === 'male') fail(400, 'Erkek hayvana doğum kaydı girilemez');
+  const date = body.calving_date ?? body.actual_calving_date;
+  const active = getActivePregnancy(cow.id);
+  if (active) {
+    const record = recordCalving(active.id, { ...body, actual_calving_date: date });
+    return { record, calves: record.calves };
+  }
+
+  requirePastDate(date, 'Doğum tarihi');
+  if (isCalf(cow, date)) fail(400, 'Hayvan bu doğum tarihinde henüz buzağı dönemindeydi');
+  const previous = lastCalving(cow.id);
+  if (previous && Math.abs(daysUntil(date, previous)) < SAME_CALVING_DAYS) {
+    fail(409, `Bu ineğin ${previous} tarihinde doğumu kayıtlı. İkiz buzağıyı Soy Ağacı bölümünden ekleyin`);
+  }
+  const calves = parseCalves(body);
+  const sire = parseParent(body, 'sire');
+  checkSire(sire.sire_id, addDays(date, -gestationDays(cow.breed)));
+
+  const added = db.transaction(() => {
+    registerCalving(cow.id, date);
+    updateStatusAfterCalving(cow.id, date);
+    return calves.map((calf, i) => addCalf(calf ?? {}, i, { cow_id: cow.id, ...sire }, date));
+  })();
+  return { record: null, calves: added };
 }
 
 function addCalf({ tag_number, name, gender, breed, current_weight }, index, rec, date) {
@@ -235,6 +277,7 @@ module.exports = {
   createInsemination,
   setPregnancyResult,
   recordCalving,
+  recordCalvingForCow,
   refreshDueDates,
   pregnancyDays,
   canBeInHeat,

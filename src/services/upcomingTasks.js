@@ -1,14 +1,15 @@
 // Yaklaşan görevler. Kayıtlardan her istekte yeniden hesaplanır, ayrıca saklanmaz;
 // böylece tarih veya sonuç değişince uyarı kendiliğinden güncellenir. Tarihi geçenler de listede kalır.
 const db = require('../db');
-const { daysUntil } = require('../utils/dates');
+const { today, daysUntil } = require('../utils/dates');
 
 const DRY_OFF_DAYS = 60;
 const PRE_CALVING_VACCINE_DAYS = 30;
 const VACCINE_DAYS = 5;
 const REMINDER_DAYS = 5; // kilo kontrolü ve doğum
 
-function getUpcomingTasks() {
+/** on: görevlerin hangi güne göre hesaplanacağı (varsayılan bugün; raporlarda raporun günü) */
+function getUpcomingTasks(on = today()) {
   const tasks = [];
   const add = (row, type, title, message, dueDate, daysLeft) =>
     tasks.push({
@@ -30,7 +31,7 @@ function getUpcomingTasks() {
     )
     .all();
   for (const p of pregnancies) {
-    const left = daysUntil(p.due);
+    const left = daysUntil(p.due, on);
     if (left <= DRY_OFF_DAYS) {
       add(p, 'kuruya_cekilme', 'Kuruya Çekilme', 'Kuruya çekilme ve anyonik beslenmeye geçiş zamanı', p.due, left);
     }
@@ -50,7 +51,7 @@ function getUpcomingTasks() {
     )
     .all();
   for (const v of vaccines) {
-    const left = daysUntil(v.due);
+    const left = daysUntil(v.due, on);
     if (left <= VACCINE_DAYS) add(v, 'yaklasan_asi', 'Yaklaşan Aşı', v.vaccine_name, v.due, left);
   }
 
@@ -62,7 +63,7 @@ function getUpcomingTasks() {
     )
     .all();
   for (const w of weighings) {
-    const left = daysUntil(w.due);
+    const left = daysUntil(w.due, on);
     if (left <= REMINDER_DAYS) add(w, 'kilo_kontrolu', 'Kilo Kontrolü', 'Hayvanı tartıp kilosunu girin', w.due, left);
   }
 

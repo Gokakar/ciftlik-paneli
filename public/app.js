@@ -172,7 +172,7 @@ function animalHeader(cow) {
         <div class="flex-1 min-w-0">
           <h2>${esc(cow.tag_number)}${cow.name ? ' · ' + esc(cow.name) : ''}</h2>
           <p class="text-sm text-slate-600">${cow.breed ? esc(cow.breed) : 'Irk girilmedi'}</p>
-          <div class="flex flex-wrap gap-1.5 mt-2">${herdTag(cow)}${cow.exit_type ? '' : healthTag(cow.health_status)}${genderTag(cow.gender)}${breedTypeTag(cow.breed_type)}</div>
+          <div class="flex flex-wrap gap-1.5 mt-2">${herdTag(cow)}${lactationTag(cow)}${cow.exit_type ? '' : healthTag(cow.health_status)}${genderTag(cow.gender)}${breedTypeTag(cow.breed_type)}${purityTag(cow.breed_purity)}</div>
         </div>
         <button onclick="openEditCow(${cow.id})" class="btn" aria-label="Düzenle">${icon('edit')}<span class="hidden sm:inline">Düzenle</span></button>
       </div>
@@ -182,10 +182,38 @@ function animalHeader(cow) {
         ${action('openWeighing()', 'Kilo gir', !canMilk)}
         ${action(`openHealth(${cow.id}, ${cow.gender === 'male'})`, 'Sağlık kaydı')}
         ${isAdultFemale(cow) && cow.pregnancy.status !== 'gebe' ? action(`openInsemination(${cow.id})`, 'Tohumlama') : ''}
+        ${canCalve(cow) ? action(`openCalving(${activePregnancyId(cow)}, ${cow.id})`, 'Doğum Gerçekleşti', !canMilk) : ''}
         <button data-edit onclick="openExit(${cow.id})" class="btn">${icon('exit')}Sürüden Çıkar</button>
       </div>
     </div>`;
 }
+
+// Laktasyon rozeti, ör. "2. Laktasyon • 48. Gün (Erken Dönem)". Sağım günü son doğumdan hesaplanır.
+const PHASE_SHORT = { early: 'Erken Dönem', mid: 'Orta Dönem', late: 'Geç Dönem', dry: 'Kuru Dönem' };
+function lactationText(l) {
+  if (!l || (!l.lactation_number && l.dim == null)) return '';
+  const parts = [];
+  if (l.lactation_number) parts.push(`${l.lactation_number}. Laktasyon`);
+  if (l.phase === 'dry') parts.push('Kuru Dönem');
+  else if (l.dim != null) parts.push(`${l.dim}. Gün (${PHASE_SHORT[l.phase]})`);
+  return parts.join(' • ');
+}
+function lactationTag(cow) {
+  const text = lactationText(cow.lactation);
+  if (text) return `<span class="tag tag-teal" title="Sağım günü, son doğumdan bu yana geçen gündür">${text}</span>`;
+  // Sağmal ama son doğumu bilinmiyor: sağım günü ve evreye göre uyarı ayarı kullanılamaz
+  if (cow.lactation && cow.status === 'lactating' && !cow.exit_type) {
+    return '<span class="tag tag-outline" title="Düzenle bölümünden son doğum tarihini ve laktasyon sayısını girin">Laktasyon bilgisi yok</span>';
+  }
+  return '';
+}
+
+// Gebe veya kurudaki ineğe "Doğum Gerçekleşti"
+const canCalve = (cow) => isAdultFemale(cow) && !cow.exit_type && (cow.pregnancy.status === 'gebe' || cow.status === 'dry');
+const activePregnancyId = (cow) => {
+  const r = cow.reproduction.find((x) => x.is_pregnant === 1 && !x.actual_calving_date);
+  return r ? r.id : null;
+};
 
 // Sekmeler: [anahtar, başlık, içerik, yalnızca sürüdeki hayvanlarda mı]
 function animalTabs(cow) {
@@ -492,16 +520,22 @@ async function openCowForm(cow, preset = {}) {
     ${field('İsim', 'name', 'text', false, value('name'))}
     ${selectField('Cinsiyet *', 'gender', [['', '— Seçiniz —'], ...OPTIONS.genders.map((g) => [g.value, g.label])])}
     ${breedSelect}
+    ${selectField('Irk Saflığı', 'breed_purity', [['', '— Bilinmiyor —'], ...(OPTIONS.breedPurities || []).map((p) => [p, p])])}
     ${pastDateField('Doğum Tarihi', 'birth_date', false, value('birth_date'))}
-    ${parentField('mother', 'Annesi', initial, cow && cow.id)}
-    ${parentField('father', 'Babası', initial, cow && cow.id)}
+    ${parentField('mother', 'Annesi (küpe no)', initial, cow && cow.id)}
+    ${parentField('father', 'Babası (boğa / sperma kodu)', initial, cow && cow.id)}
     ${selectField('Durum', 'status', [])}
     <p id="statusInfo" class="text-xs text-slate-500 -mt-2 mb-3"></p>
+    <div id="lactationBox">
+      ${pastDateField('Son Doğum Tarihi', 'last_calving_date', false, value('last_calving_date'))}
+      ${field('Laktasyon Sayısı (kaç kez doğurdu)', 'lactation_number', 'number', false, value('lactation_number'), 'min="0" max="20"')}
+      <p class="text-xs text-slate-500 -mt-2 mb-3">Sağımdayken satın alınan inek için girin. Sağım günü bu tarihten hesaplanır. Doğum kaydedilince ikisi de kendiliğinden güncellenir.</p>
+    </div>
     ${cow ? '' : field('Kilo (kg)', 'current_weight', 'number', false, '', 'min="1" max="2000"')}
     ${selectField('Sağlık Durumu', 'health_status', [['saglikli','Sağlıklı'],['hasta','Hasta'],['tedavi','Tedavide']])}
     ${btn('Kaydet', 'saveCow')}
   `);
-  for (const key of ['gender', 'breed', 'health_status']) {
+  for (const key of ['gender', 'breed', 'breed_purity', 'health_status']) {
     if (cow || initial[key]) document.getElementById('f_' + key).value = initial[key] || '';
   }
   fillStatusOptions(cow ? cow.status : '');
@@ -515,7 +549,8 @@ async function openCowForm(cow, preset = {}) {
     document.getElementById('breedInfo').textContent = b ? `${g.label.replace(/ \(.*\)/, '').replace(/lar$/, '')} · ${b.info}` : '';
   };
   document.getElementById('saveCow').onclick = async () => {
-    const body = formData(['tag_number','name','gender','breed','birth_date','status','current_weight','health_status']);
+    const body = formData(['tag_number','name','gender','breed','breed_purity','birth_date','status','current_weight','health_status']);
+    if (!document.getElementById('lactationBox').hidden) Object.assign(body, formData(['last_calving_date', 'lactation_number']));
     Object.assign(body, parentData('mother', 'father'));
     if (cow) clearGateResult();
     await saveAndRefresh(cow ? 'PUT' : 'POST', cow ? '/api/cows/' + cow.id : '/api/cows', body);
@@ -540,6 +575,9 @@ function fillStatusOptions(selected) {
   if (young) info = `${CONFIG.calfAgeDays} günden küçük olduğu için otomatik olarak buzağı sayılır.`;
   else if (gender === 'female') info = 'Yem rasyonu bu duruma göre seçilir. "Kuruda" veya "Düve" seçilirse süt girişi kapanır. Yeni doğum kaydedilince inek otomatik Sağmal olur.';
   document.getElementById('statusInfo').textContent = info;
+  // Laktasyon alanları yalnızca yetişkin dişide
+  const box = document.getElementById('lactationBox');
+  if (box) box.hidden = gender === 'male' || young;
 }
 
 function openDailyEntry(cowId) {
@@ -547,15 +585,21 @@ function openDailyEntry(cowId) {
     ${pastDateField('Tarih *', 'record_date', true, today())}
     ${field(`Süt (litre, 0–${CONFIG.milkMaxLiters})`, 'milk_liters', 'number', false, '', `min="0" max="${CONFIG.milkMaxLiters}"`)}
     <p class="text-xs text-slate-500 mb-2">Kiloyu, hayvanın sayfasındaki "Kilo gir" düğmesiyle kaydedebilirsiniz.</p>
+    <details class="mb-3">
+      <summary class="text-sm font-semibold cursor-pointer">Su içme (sensör tahmini, isteğe bağlı)</summary>
+      <p class="text-xs text-slate-500 my-2">Normalde boyun sensörü gönderir; deneme için elle girilebilir. Boş bırakılırsa var olan değer değişmez.</p>
+      ${field('Su başında geçen süre (dakika, 0–300)', 'drinking_minutes', 'number', false, '', 'min="0" max="300"')}
+      ${field('Su başına gidiş sayısı (0–50)', 'drinking_visits', 'number', false, '', 'min="0" max="50"')}
+    </details>
     ${btn('Kaydet', 'saveDaily')}
   `);
   document.getElementById('saveDaily').onclick = async () => {
     if (!validateForm()) return;
     try {
-      const body = { cow_id: cowId, ...formData(['record_date','milk_liters']) };
+      const body = { cow_id: cowId, ...formData(['record_date','milk_liters','drinking_minutes','drinking_visits']) };
       const res = await api.send('POST', '/api/daily', body);
       closeModal();
-      const isNew = [res.alert, res.trend_alert].some((a) => a && a.priority === 'high');
+      const isNew = [res.alert, res.trend_alert, res.drinking_alert].some((a) => a && a.priority === 'high');
       toast('Kaydedildi');
       await Promise.all([loadAlertPanel(), loadCow(cowId)]);
       // Yeni önemli uyarıda kapalı kutu görünür yapılır, içeriği kullanıcı açar
@@ -610,8 +654,9 @@ function showAllRecords(button) {
 }
 
 function recordsTable(records, hasMilk) {
-  // Erkekte ve buzağıda yalnızca sensör verisi olan günler ve yatma/yemlik sütunları gösterilir
-  if (!hasMilk) records = records.filter((r) => r.lying_hours != null || r.feeding_hours != null);
+  // Erkekte ve buzağıda yalnızca sensör verisi olan günler ve sensör sütunları gösterilir
+  if (!hasMilk) records = records.filter((r) => r.lying_hours != null || r.feeding_hours != null || r.drinking_minutes != null || r.drinking_visits != null);
+  const hasDrinking = records.some((r) => r.drinking_minutes != null || r.drinking_visits != null);
   if (!records.length) return '<p class="empty">Kayıt yok.</p>';
   const limit = expandedRecords === selectedCowId ? Infinity : RECORD_ROWS;
   const rows = [...records].reverse().map((r, i) => `
@@ -619,11 +664,13 @@ function recordsTable(records, hasMilk) {
       <td class="py-1.5 pr-3">${trDate(r.record_date)}</td>
       ${!hasMilk ? '' : `<td class="py-1.5 pr-3 font-medium">${r.milk_liters ?? '—'} L</td>`}
       <td class="py-1.5 pr-3">${r.lying_hours ?? '—'}</td>
-      <td class="py-1.5">${r.feeding_hours ?? '—'}</td>
+      <td class="py-1.5 pr-3">${r.feeding_hours ?? '—'}</td>
+      ${hasDrinking ? `<td class="py-1.5 pr-3">${r.drinking_minutes ?? '—'}</td><td class="py-1.5">${r.drinking_visits ?? '—'}</td>` : ''}
     </tr>`).join('');
   return `<div class="overflow-x-auto"><table class="w-full text-sm">
-    <thead><tr class="text-left text-slate-500"><th class="pb-1">Tarih</th>${!hasMilk ? '' : '<th>Süt</th>'}<th>Yatma (sa)</th><th>Yemlik (sa)</th></tr></thead>
+    <thead><tr class="text-left text-slate-500"><th class="pb-1">Tarih</th>${!hasMilk ? '' : '<th>Süt</th>'}<th>Yatma (sa)</th><th>Yemlik (sa)</th>${hasDrinking ? '<th>Su (dk)*</th><th>Su gidişi*</th>' : ''}</tr></thead>
     <tbody>${rows}</tbody></table></div>
+    ${hasDrinking ? '<p class="text-xs text-slate-500 mt-2">* Sensör tahmini: boyun sensörünün su başında geçen süre ve gidiş tahminidir, litre ölçümü değildir.</p>' : ''}
     ${records.length > limit ? `<button onclick="showAllRecords(this)" class="btn w-full mt-3">Tüm kayıtları göster (${records.length})</button>` : ''}`;
 }
 
@@ -664,6 +711,8 @@ function ageText(days) {
   if (months < 24) return months + ' aylık';
   return Math.floor(days / 365.25) + ' yaşında';
 }
+
+const purityTag = (p) => (p ? `<span class="tag tag-lime">${esc(p)}</span>` : '');
 
 function breedTypeTag(t) {
   const label = { sut: 'Sütçü ırk', et: 'Etçi ırk', kombine: 'Kombine ırk' }[t];

@@ -35,7 +35,7 @@ function parentField(key, label, current = {}, selfId = null) {
         <option value="${OTHER_PARENT}" ${name ? 'selected' : ''}>Listede yok, adını yazacağım</option>
       </select></label>
     <div id="${key}NameBox" ${name ? '' : 'hidden'}>
-      ${field(key === 'mother' ? 'Annenin adı veya küpesi *' : 'Boğanın adı veya sperma kodu *', key + '_name', 'text', true, name ? esc(name) : '', 'maxlength="100"')}
+      ${field(key === 'mother' ? 'Annenin küpe numarası *' : 'Boğanın küpesi veya sperma kodu (ör. BOĞA-TR01) *', key + '_name', 'text', true, name ? esc(name) : '', 'maxlength="100"')}
     </div>`;
 }
 
@@ -61,12 +61,12 @@ function familyCard(role, a, open) {
   const title = `<span class="block text-xs text-slate-600">${role}</span>`;
   if (!a) return `<div class="border border-dashed border-slate-300 rounded-lg p-2 text-sm">${title}<span class="text-slate-500">Bilinmiyor</span></div>`;
   if (a.external) {
-    return `<div class="border border-slate-200 rounded-lg p-2 text-sm break-words">${title}<b>${esc(a.name)}</b><span class="block text-xs text-slate-500">Sistemde kayıtlı değil</span></div>`;
+    return `<div class="border border-slate-200 rounded-lg p-2 text-sm break-words">${title}<b>${esc(a.name)}</b><span class="block text-xs text-slate-500">${['Anne', 'Anneanne', 'Babaanne'].includes(role) ? 'Küpe' : 'Kod'} · sistemde kayıtlı değil</span></div>`;
   }
   return `
     <button onclick="${open}(${a.id})" class="block w-full text-left border rounded-lg p-2 text-sm break-words hover:shadow ${a.gender === 'male' ? 'border-sky-300 bg-sky-50' : 'border-pink-300 bg-pink-50'}">
       ${title}<b>${cowLabel(a)}</b>
-      <span class="block text-xs text-slate-600">${trDate(a.birth_date, 'Doğum tarihi yok')}</span>
+      <span class="block text-xs text-slate-600">${trDate(a.birth_date, 'Doğum tarihi yok')}${a.breed_purity ? ' · ' + esc(a.breed_purity) : ''}</span>
       ${a.exit_type ? herdTag(a) : ''}
     </button>`;
 }
@@ -82,6 +82,18 @@ function familyBranch(role, parent, grandmother, grandfather, open) {
     </div>`;
 }
 
+// Pedigri özeti: ırk saflığı ve annenin ortalama süt verimi
+function pedigreeFacts(animal, milk) {
+  const facts = [];
+  if (animal.breed_purity) facts.push(`Irk saflığı: <b>${esc(animal.breed_purity)}</b>`);
+  if (milk) {
+    facts.push(milk.average_liters == null
+      ? 'Annenin süt kaydı yok'
+      : `Annesinin ortalama sütü: <b>${String(milk.average_liters).replace('.', ',')} L/gün</b> (${milk.records} günlük kayıt)`);
+  }
+  return facts.length ? `<p class="text-sm text-slate-700 mb-3">${facts.join(' · ')}</p>` : '';
+}
+
 function familyHtml(family, open) {
   const { animal, offspring, counts, calvings } = family;
   const isFemale = animal.gender === 'female';
@@ -92,7 +104,8 @@ function familyHtml(family, open) {
       <span class="block text-xs text-slate-600 mt-0.5">Doğum: ${trDate(c.birth_date, 'bilinmiyor')} · ${isFemale ? 'Baba' : 'Anne'}: ${parentText(c.other_parent)}${c.offspring_count ? ` · ${c.offspring_count} yavrusu var` : ''}</span>
     </button>`).join('');
   return `
-    <h4 class="text-sm font-semibold mb-2">Anne ve babası</h4>
+    <h4 class="text-sm font-semibold mb-2">Pedigri: anne, baba ve bir üst kuşak</h4>
+    ${pedigreeFacts(animal, family.mother_milk)}
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
       ${familyBranch('Anne', animal.mother, 'Anneanne', 'Dede', open)}
       ${familyBranch('Baba', animal.father, 'Babaanne', 'Dede', open)}
@@ -126,7 +139,7 @@ async function renderFamily(boxId, id, open) {
 
 const familySection = () => `
   <div class="card">
-    <div class="card-head">${sectionTitle('tree', 'Soy Ağacı')}</div>
+    <div class="card-head">${sectionTitle('tree', 'Pedigri ve Soy Ağacı')}</div>
     <div id="familyBox"><p class="empty">Yükleniyor…</p></div>
   </div>`;
 
@@ -178,10 +191,11 @@ async function openAddOffspring(parentId, calvingId) {
 // ---- Doğum kaydı ----
 const MAX_CALF_ROWS = 4;
 
+// recordId: gebelik kaydı (yoksa null; doğum yalnızca ineğe işlenir, ör. tohumlaması girilmemiş kurudaki inek)
 async function openCalving(recordId, motherId) {
   if (!OPTIONS) OPTIONS = await api.get('/api/cows/options');
   const mother = await api.get('/api/cows/' + motherId);
-  const record = mother.reproduction.find((r) => r.id === recordId);
+  const record = (recordId && mother.reproduction.find((r) => r.id === recordId)) || {};
   const calfFields = (i) => `
     <fieldset class="calf-row border border-slate-200 rounded-lg p-3 mb-3" ${i ? 'hidden' : ''}>
       <legend class="text-sm font-semibold px-1">${i + 1}. buzağı</legend>
@@ -190,7 +204,7 @@ async function openCalving(recordId, motherId) {
       ${field('İsim', `calf${i}_name`)}
       ${field('Doğum kilosu (kg)', `calf${i}_current_weight`, 'number', false, '', 'min="1" max="2000"')}
     </fieldset>`;
-  showModal('Doğum Kaydı', `
+  showModal(recordId ? 'Doğum Kaydı' : 'Doğum Gerçekleşti', `
     ${pastDateField('Doğum Tarihi *', 'actual_calving_date', true, today())}
     ${parentField('sire', 'Babası (boğa veya sperma)', record)}
     ${selectField('Şimdi eklenecek canlı buzağı', 'calf_count', Array.from({ length: MAX_CALF_ROWS + 1 }, (_, n) => [n, n || 'Ekleme']))}
@@ -200,7 +214,7 @@ async function openCalving(recordId, motherId) {
         ...OPTIONS.breedGroups.flatMap((g) => g.breeds.map((b) => [esc(b.name), esc(b.name)]))])}</div>
       ${Array.from({ length: MAX_CALF_ROWS }, (_, i) => calfFields(i)).join('')}
     </div>
-    <p class="text-xs text-slate-500 mb-2">Son 60 gündeki doğumlarda inek otomatik Sağmal durumuna geçer.</p>
+    <p class="text-xs text-slate-500 mb-2">Laktasyon sayısı 1 artar ve sağım günü bu tarihten sayılır. Son 60 gündeki doğumlarda inek otomatik Sağmal durumuna geçer; ağız sütü dönemi boyunca süt tanka verilmez.</p>
     ${btn('Kaydet', 'saveCalving')}
   `);
   const count = document.getElementById('f_calf_count');
@@ -230,8 +244,9 @@ async function openCalving(recordId, motherId) {
       breed: breed.value,
       ...Object.fromEntries(keys.map((k) => [k, document.getElementById(`f_calf${i}_${k}`).value])),
     }));
-    saveAndRefresh('PUT', `/api/reproduction/${recordId}/calving`,
-      { ...formData(['actual_calving_date']), ...parentData('sire'), calves });
+    const date = document.getElementById('f_actual_calving_date').value;
+    if (recordId) saveAndRefresh('PUT', `/api/reproduction/${recordId}/calving`, { actual_calving_date: date, ...parentData('sire'), calves });
+    else saveAndRefresh('POST', `/api/cows/${motherId}/calving`, { calving_date: date, ...parentData('sire'), calves });
   };
 }
 

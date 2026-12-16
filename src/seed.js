@@ -1,32 +1,43 @@
 // Örnek veri: ani ve 30 günlük süt düşüşü, davranış sapması, antibiyotik arınması, kuru dönem, buzağı,
-// yaklaşan doğum, aşı, kilo kontrolü ve erkek besi hayvanı senaryoları.
+// yaklaşan doğum, aşı, kilo kontrolü, erkek besi hayvanı, laktasyon evreleri, su içme süresi, 3 kuşaklık pedigri,
+// akrabalı yetiştirme uyarısı ve geçmişe dönük günlük/aylık rapor senaryoları.
 // Çalıştırma:  npm run seed
 // Tekrar çalıştırılabilir: yalnızca notu "Örnek kayıt" olan örnek inekler silinip yeniden eklenir.
 require('dotenv').config();
 const db = require('./db');
-const { evaluateMilkDrop, evaluateMilkTrend, evaluateActivity } = require('./services/milkAnalysis');
+const { evaluateMilkDrop, evaluateMilkTrend, evaluateActivity, evaluateDrinking } = require('./services/milkAnalysis');
 const { createInsemination } = require('./services/reproduction');
 const { createVaccination } = require('./services/vaccinations');
 const { recordWeight, savePlan } = require('./services/weights');
 const { recordExit } = require('./services/herdExit');
 const { saveMeasurement } = require('./services/bodyComposition');
+const reportService = require('./services/reportService');
 const { gestationDays } = require('./breeds');
 const { today, addDays } = require('./utils/dates');
 
 const NOTE = 'Örnek kayıt';
+const r1 = (v) => Math.round(v * 10) / 10;
 const now = today();
 
 function addCow(tag, name, breed, weight, options = {}) {
   const { health = 'saglikli', gender = 'female', status = 'lactating', ageDays = null } = options;
   const birthDate = ageDays === null ? null : addDays(now, -ageDays);
-  const { motherId = null, fatherId = null, fatherName = null } = options;
+  const { motherId = null, motherName = null, fatherId = null, fatherName = null, dim = null, lactation = 0, purity = null } = options;
+  const calving = dim === null ? null : addDays(now, -dim); // dim: doğumdan bu yana geçen gün (sağım günü)
   return db
     .prepare(
       `INSERT INTO cows (tag_number, name, breed, gender, birth_date, status, current_weight, health_status, notes,
-                         mother_id, father_id, father_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                         mother_id, mother_name, father_id, father_name, last_calving_date, lactation_number, breed_purity)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(tag, name, breed, gender, birthDate, status, weight, health, NOTE, motherId, fatherId, fatherName).lastInsertRowid;
+    .run(tag, name, breed, gender, birthDate, status, weight, health, NOTE, motherId, motherName, fatherId, fatherName, calving, lactation, purity)
+    .lastInsertRowid;
+}
+
+// Son N günün su başında geçen süresi ve gidiş sayısı (boyun sensörü tahmini; dizilerin son elemanı bugündür)
+function addDrinking(cowId, minutes, visits) {
+  const update = db.prepare('UPDATE daily_records SET drinking_minutes = ?, drinking_visits = ? WHERE cow_id = ? AND record_date = ?');
+  minutes.forEach((m, i) => update.run(m, visits[i], cowId, addDays(now, i - (minutes.length - 1))));
 }
 
 // Son N günün kayıtları (dizilerin son elemanı bugündür)
@@ -52,7 +63,7 @@ function addHealthEvent(cowId, daysAgo, diagnosis, treatment, milkUntil = null, 
 }
 
 // Hepsi birlikte eklenir; bir adım hata verirse hiçbir değişiklik kalmaz
-const { sarikiz, menekse, zeytin } = db.transaction(() => {
+const { sarikiz, menekse, zeytin, gonca, defne, pamuk, inbreeding } = db.transaction(() => {
   // Örnek hayvanlar birbirinin anne-babası olabildiği için tek komutla silinir.
   try {
     db.prepare('DELETE FROM cows WHERE notes = ?').run(NOTE);
@@ -118,7 +129,7 @@ const { sarikiz, menekse, zeytin } = db.transaction(() => {
   saveMeasurement({ cow_id: karabas, measured_date: addDays(now, -5), meat_percent: 64, fat_percent: 18, method: 'uzman' });
 
   // Soy ağacı: Çiçek 20 gün önce satıldı, kayıtları ve yavruları (Papatya, Minik) görünmeye devam eder
-  const cicek = addCow('TR-0431', 'Çiçek', 'Simental (Fleckvieh / Sarı Alaca)', 690, { ageDays: 2600 });
+  const cicek = addCow('TR-0431', 'Çiçek', 'Simental (Fleckvieh / Sarı Alaca)', 690, { ageDays: 2600, lactation: 4 });
   addHealthEvent(cicek, 200, 'Tırnak bakımı', 'Tırnak kesimi');
   recordWeight({ cow_id: cicek, weight_kg: 690, weighed_date: addDays(now, -30) });
   db.prepare('UPDATE cows SET mother_id = ?, birth_date = ? WHERE id = ?').run(cicek, addDays(now, -1500), papatya);
@@ -157,7 +168,83 @@ const { sarikiz, menekse, zeytin } = db.transaction(() => {
     [4.6, 4.5, 4.6, 4.4, 4.5, 4.6, 4.5, 4.3]
   );
 
-  return { sarikiz, menekse, zeytin };
+  // 12) Erken laktasyon (2. laktasyon, 35. gün): süt 30 günde %12 azaldı. Bu dönemde süt artmalıdır;
+  //     %15'in altındaki düşüş de önemli uyarı verir (ketozis gibi riskler)
+  const gonca = addCow('TR-0432', 'Gonca', 'Holstein (Siyah Alaca)', 610, { dim: 35, lactation: 2 });
+  addDailyRecords(
+    gonca,
+    month.map((i) => Math.round((30 - i * 0.18 + (i % 2) * 0.2) * 10) / 10),
+    month.map((i) => r1(11.4 + (i % 2) * 0.3)),
+    month.map((i) => r1(4.6 - (i % 2) * 0.2))
+  );
+
+  // 13) Geç laktasyon (3. laktasyon, 240. gün): süt 30 günde yaklaşık %17 azaldı. Bu dönemde beklenen azalmadır;
+  //     uyarı yalnızca "Takip" grubunda görünür
+  const defne = addCow('TR-0433', 'Defne', 'Simental (Fleckvieh / Sarı Alaca)', 700, { dim: 240, lactation: 3 });
+  addDailyRecords(
+    defne,
+    month.map((i) => Math.round((22 - i * 0.18 + (i % 2) * 0.2) * 10) / 10),
+    month.map((i) => r1(12 + (i % 2) * 0.3)),
+    month.map((i) => r1(4.4 - (i % 2) * 0.2))
+  );
+
+  // 14) Su başında geçen süre son 2 günde yaklaşık %45 azaldı (boyun sensörü tahmini); süt ve yemlik normal
+  const pamuk = addCow('TR-0434', 'Pamuk', 'Jersey', 440, { dim: 120, lactation: 1 });
+  addDailyRecords(
+    pamuk,
+    [21, 21.4, 20.8, 21.2, 21, 20.9, 21.3, 21.1, 20.8, 21],
+    [12, 12.3, 11.9, 12.1, 12.2, 12, 11.8, 12.1, 12, 12.2],
+    [4.5, 4.6, 4.4, 4.5, 4.6, 4.5, 4.4, 4.6, 4.5, 4.4]
+  );
+  addDrinking(
+    pamuk,
+    [30, 31, 29, 30.5, 29.5, 30, 31, 30, 16.5, 16.4],
+    [8, 9, 8, 8, 9, 8, 9, 8, 4, 5]
+  );
+
+  // 15) Pedigri: üç kuşak (Nazlı → Gül → İnci) ve ortak boğa kodları. Nazlı'nın annesi sistemde kayıtlı değil
+  //     (yalnızca küpesi bilinir). Zeytin de BOĞA-TR01 kızıdır (Nazlı'nın baba bir kardeşi).
+  //     Nazlı ve Gül'ün 2,5 aylık süt geçmişi, aylık raporda önceki ayla kıyaslama yapılabilsin diye eklenir.
+  const HOLSTEIN = 'Holstein (Siyah Alaca)';
+  const nazli = addCow('TR-0435', 'Nazlı', HOLSTEIN, 660, {
+    ageDays: 2900, dim: 150, lactation: 5, motherName: 'TR-0101', fatherName: 'BOĞA-TR01', purity: 'Saf Irk',
+  });
+  const gul = addCow('TR-0436', 'Gül', HOLSTEIN, 620, {
+    ageDays: 1800, dim: 70, lactation: 2, motherId: nazli, fatherName: 'BOĞA-TR02', purity: 'Saf Irk',
+  });
+  const inci = addCow('TR-0437', 'İnci', HOLSTEIN, 410, {
+    ageDays: 480, status: 'heifer', motherId: gul, fatherName: 'BOĞA-TR03', purity: 'Saf Irk',
+  });
+  db.prepare('UPDATE cows SET father_name = ? WHERE id = ?').run('BOĞA-TR01', zeytin);
+  const history = (days) => Array.from({ length: days }, (_, i) => i);
+  const nazliDays = history(75);
+  addDailyRecords(
+    nazli,
+    nazliDays.map((i) => r1(27.5 - i * 0.04 + (i % 3) * 0.3)),
+    nazliDays.map((i) => r1(11.8 + (i % 2) * 0.3)),
+    nazliDays.map((i) => r1(4.5 - (i % 2) * 0.2))
+  );
+  const gulDays = history(65);
+  addDailyRecords(
+    gul,
+    gulDays.map((i) => r1(29 + Math.min(i, 40) * 0.08 + (i % 3) * 0.3)),
+    gulDays.map((i) => r1(11.5 + (i % 2) * 0.3)),
+    gulDays.map((i) => r1(4.7 - (i % 2) * 0.2))
+  );
+
+  // 16) Akrabalı yetiştirme: İnci'ye annesinin babası (dedesi) BOĞA-TR02 seçilince kayıt onaysız yapılmaz.
+  //     Uyarı görüldükten sonra başka boğa (BOĞA-TR04) kullanılır.
+  const inbreeding = (() => {
+    try {
+      createInsemination({ cow_id: inci, insemination_date: addDays(now, -6), sire_code: 'boğa-tr02' });
+      return null;
+    } catch (err) {
+      return err.data && err.data.inbreedingWarning ? err.message : null;
+    }
+  })();
+  createInsemination({ cow_id: inci, insemination_date: addDays(now, -6), sire_code: 'BOĞA-TR04' });
+
+  return { sarikiz, menekse, zeytin, gonca, defne, pamuk, inbreeding };
 })();
 
 // Uyarı değerlendirmeleri (uyarı + AI raporu). process.exit çağrılmaz:
@@ -165,6 +252,10 @@ const { sarikiz, menekse, zeytin } = db.transaction(() => {
 const drop = evaluateMilkDrop(sarikiz, now);
 const trend = evaluateMilkTrend(menekse, now);
 const activity = evaluateActivity(zeytin, now);
+const earlyTrend = evaluateMilkTrend(gonca, now);
+const lateTrend = evaluateMilkTrend(defne, now);
+// Düşüş dün başladı: uyarı dün açılır, bugün aynı yönde tekrar açılmaz
+const drinking = evaluateDrinking(pamuk, addDays(now, -1)) || evaluateDrinking(pamuk, now);
 
 console.log('✅ Örnek inekler eklendi:');
 console.log('   TR-0421 Sarıkız  — süt düşüşü + değişen yatma/yemlik süresi, kilo kontrolü bugün');
@@ -178,7 +269,35 @@ console.log('   TR-0428 Duru     — kuruda, süt girişi kapalı');
 console.log('   TR-0429 Menekşe  — 30 günlük kademeli süt düşüşü');
 console.log('   TR-0430 Zeytin   — yatma süresi ortalamasından saptı');
 console.log('   TR-0431 Çiçek    — 20 gün önce satıldı, yavruları: Papatya ve Minik');
+console.log('   TR-0432 Gonca    — erken laktasyon (2. laktasyon, 35. gün), 30 günde %12 süt düşüşü');
+console.log('   TR-0433 Defne    — geç laktasyon (3. laktasyon, 240. gün), beklenen süt azalması');
+console.log('   TR-0434 Pamuk    — su başında geçen süre son 2 günde ~%45 azaldı (sensör tahmini)');
+console.log('   TR-0435 Nazlı    — 3 kuşaklık pedigri: Nazlı → Gül (TR-0436) → İnci (TR-0437), boğalar BOĞA-TR01/02/03');
+console.log(inbreeding
+  ? '🧬 Akrabalık uyarısı: İnci için dedesi BOĞA-TR02 seçilince onay istendi; BOĞA-TR04 ile kaydedildi'
+  : '❌ Akrabalık uyarısı beklendiği gibi oluşmadı');
 console.log(drop ? `⚠  Ani düşüş uyarısı: %${drop.drop_percent}` : '❌ Ani düşüş uyarısı oluşmadı');
 console.log(trend ? `⚠  30 günlük düşüş uyarısı: %${trend.drop_percent}` : '❌ 30 günlük düşüş uyarısı oluşmadı');
 console.log(activity ? '⚠  Davranış uyarısı oluştu (yatma süresi)' : '❌ Davranış uyarısı oluşmadı');
+console.log(earlyTrend && earlyTrend.priority === 'high'
+  ? `⚠  Erken laktasyon 30 günlük düşüş uyarısı (önemli): %${earlyTrend.drop_percent}`
+  : '❌ Erken laktasyon uyarısı beklendiği gibi oluşmadı');
+console.log(lateTrend && lateTrend.priority === 'watch'
+  ? `👀 Geç laktasyon 30 günlük düşüş (takip): %${lateTrend.drop_percent}`
+  : '❌ Geç laktasyon uyarısı beklendiği gibi oluşmadı');
+console.log(drinking
+  ? `⚠  Su içme süresi uyarısı: %${Math.abs(JSON.parse(drinking.details).diff_percent)} azalma`
+  : '❌ Su içme süresi uyarısı oluşmadı');
+// Geçmişe dönük örnek raporlar: son 7 günün günlük raporları ve geçen ayın aylık raporu.
+// Veritabanında kendi hayvanlarınız varsa üretilmez; raporlar onların verisini de içerirdi.
+const ownAnimals = db.prepare('SELECT COUNT(*) AS n FROM cows WHERE notes IS NOT ?').get(NOTE).n;
+if (ownAnimals) {
+  console.log('ℹ  Kendi hayvanlarınız da kayıtlı olduğu için örnek raporlar üretilmedi');
+} else {
+  for (let i = 6; i >= 0; i--) reportService.generate('daily', addDays(now, -i));
+  const lastMonth = addDays(`${now.slice(0, 7)}-01`, -1).slice(0, 7);
+  const monthly = reportService.generate('monthly', lastMonth);
+  const change = monthly.payload.milk.change_percent;
+  console.log(`📊 Örnek raporlar: son 7 günün günlük raporu ve ${lastMonth} aylık raporu (önceki aya göre süt ${change == null ? 'kıyas yok' : (change > 0 ? '+' : '') + change + '%'})`);
+}
 console.log('Sunucuyu başlatıp paneli açın:  npm start  →  http://localhost:3000');

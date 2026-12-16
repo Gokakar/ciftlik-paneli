@@ -45,9 +45,13 @@ app.use('/api/tasks', require('./routes/tasks'));
 app.use('/api/weights', require('./routes/weights'));
 app.use('/api/composition', require('./routes/bodyComposition'));
 app.use('/api/notifications', require('./routes/notifications'));
+app.use('/api/reports', require('./routes/reports'));
 
 refreshDueDates(); // eski kayıtlarda beklenen doğum tarihleri ırka göre güncellensin
 resumePendingReports(); // kapanma sırasında yarım kalan yapay zeka raporları yeniden hazırlansın
+const reportService = require('./services/reportService');
+reportService.resumePendingSummaries();
+const reportsScheduled = reportService.startScheduler(); // günlük 20:00, aylık ve yıllık dönem sonunda
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -61,6 +65,7 @@ app.listen(PORT, () => {
   console.log(
     `   Cihaz uçları: ${auth.DEVICE_API_KEY ? 'X-Api-Key anahtarıyla' : 'yalnızca bu bilgisayardan (.env içinde DEVICE_API_KEY yok)'}`
   );
+  console.log(`   Otomatik raporlar: ${reportsScheduled ? 'açık (günlük 20:00, aylık ve yıllık dönem bitince)' : 'kapalı (REPORT_SCHEDULE=off)'}`);
   console.log(
     `   Yapay zeka: ${process.env.ANTHROPIC_API_KEY ? 'aktif (' + (process.env.ANTHROPIC_MODEL || 'claude-opus-4-8') + ')' : 'devre dışı — ANTHROPIC_API_KEY yok'}`
   );

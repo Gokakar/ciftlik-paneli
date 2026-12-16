@@ -2,7 +2,8 @@
 const db = require('../db');
 const { GENDERS, breedType } = require('../breeds');
 const { currentStatus, resolveStatus } = require('./animalStatus');
-const { getAnimal, parseParent, checkFamily } = require('./pedigree');
+const { getAnimal, parseParent, parseBreedPurity, checkFamily } = require('./pedigree');
+const { parseLactationInput } = require('./lactation');
 const weights = require('./weights');
 const { today, requirePastDate } = require('../utils/dates');
 const { fail, isEmpty } = require('../utils/http');
@@ -39,8 +40,10 @@ function createAnimal(body, weighedDate = today()) {
     notes: notes || null,
     ...parseParent(body, 'mother'),
     ...parseParent(body, 'father'),
+    breed_purity: parseBreedPurity(body.breed_purity),
   };
   checkFamily(animal);
+  Object.assign(animal, parseLactationInput(body, animal));
 
   return db.transaction(() => {
     const columns = Object.keys(animal);

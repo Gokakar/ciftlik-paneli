@@ -8,6 +8,7 @@ const HERD_MIN_SHARE = 0.2;
 
 const MEASURED = {
   activity: 'lying_hours IS NOT NULL OR feeding_hours IS NOT NULL',
+  drinking: 'drinking_minutes IS NOT NULL',
   milk_drop: 'milk_liters IS NOT NULL',
 };
 
@@ -19,7 +20,7 @@ function listOpen(cowId = null) {
     .prepare(
       `SELECT a.*, c.tag_number, c.name FROM alerts a JOIN cows c ON c.id = a.cow_id
        WHERE a.is_read = 0 AND c.exit_type IS NULL
-         AND (c.gender IS NOT 'male' OR a.alert_type = 'activity')
+         AND (c.gender IS NOT 'male' OR a.alert_type IN ('activity', 'drinking'))
          AND (@cowId IS NULL OR a.cow_id = @cowId)
        ORDER BY a.record_date DESC, a.id DESC`
     )

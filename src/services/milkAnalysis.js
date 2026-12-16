@@ -1,19 +1,23 @@
-// Akıllı uyarılar. Üç tür vardır:
-//   milk_drop  — süt, önceki günlerin ortalamasına göre aniden düştü
-//   milk_trend — süt 30 gün içinde yavaş ama sürekli azaldı
+// Akıllı uyarılar. Dört tür vardır:
+//   milk_drop  — süt, önceki günlerin ortalamasına göre aniden düştü (bütün laktasyon evrelerinde aynı eşik)
+//   milk_trend — süt 30 gün içinde yavaş ama sürekli azaldı (eşik ve önemi laktasyon evresine göre değişir)
 //   activity   — yatma veya yemlik süresi hayvanın kendi ortalamasından saptı
+//   drinking   — su başında geçen süre (boyun sensörü tahmini) hayvanın kendi ortalamasından saptı
 // priority "watch" (takip): çoğunlukla beklenen değişim veya günlük dalgalanma. Saklanır ama öne çıkarılmaz.
 // Yapay zeka raporu yalnızca önemli uyarılarda üretilir; kızgınlık ve takip uyarılarında istek gönderilmez.
 
 const db = require('../db');
 const { generateReport } = require('./aiReport');
 const { findDeviations, measureChanges } = require('./activityAnalysis');
+const { findDrinkingDeviation } = require('./drinkingAnalysis');
+const { daysInMilk, phaseForDim, getLactation } = require('./lactation');
 const { lastCalving } = require('./calving');
 const { withStatus } = require('./animalStatus');
 const { feedForCow } = require('./feedCalc');
 const { getMilkWithdrawal, getMeatWithdrawal } = require('./milkWithdrawal');
 const { getStatus, pregnancyDays, canBeInHeat } = require('./reproduction');
 const { getHistory } = require('./weights');
+const { codeOf, motherMilk } = require('./pedigree');
 const { addDays } = require('../utils/dates');
 const { fail } = require('../utils/http');
 
@@ -25,16 +29,22 @@ const DROP_THRESHOLD = Number(process.env.DROP_THRESHOLD || 0.15); // %15
 const TREND_PERIOD_DAYS = 10;
 const TREND_MIN_RECORDS = 3; // her dönemde en az
 const TREND_THRESHOLD = 0.15;
+// Erken laktasyonda (0–100. gün) süt artmalı veya zirvede kalmalıdır: daha küçük düşüş de önemlidir
+const EARLY_TREND_THRESHOLD = 0.1;
 const TREND_MIN_STEP = 0.2; // düşüş iki adıma da yayılmalı: her biri toplam düşüşün en az %20'si
 const TREND_REPEAT_DAYS = 10; // süren düşüşte uyarı her gün tekrarlanmaz
 
 // İleri gebelikte süt doğal olarak azalır: bu oranın altındaki düşüş takip uyarısıdır
 const LATE_PREGNANCY_DAYS = 120;
 const LATE_PREGNANCY_THRESHOLD = 0.25;
+// Geç laktasyonda (201. günden sonra) süt doğal olarak azalır: aynı oranın altındaki 30 günlük düşüş takip uyarısıdır.
+// Ani (7 günlük) düşüş uyarısı bu dönemde de önemlidir.
+const LATE_LACTATION_THRESHOLD = LATE_PREGNANCY_THRESHOLD;
 
 const HEAT_FEEDING_DROP_PERCENT = 10; // kızgınlıkta az yatmayla birlikte beklenen yemlik süresi azalması
 
 const ACTIVITY_REPEAT_DAYS = 7; // aynı yöndeki sapma için bu süre içinde yeni uyarı açılmaz
+const DRINKING_REPEAT_DAYS = 7; // su içme süresinde aynı yöndeki sapma için de
 
 const average = (values) => values.reduce((sum, v) => sum + v, 0) / values.length;
 const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
@@ -141,7 +151,8 @@ function evaluateMilkTrend(cowId, recordDate) {
 
   const [first, middle, last] = averages;
   const drop = first - last;
-  if (first <= 0 || drop / first < TREND_THRESHOLD) return null;
+  const phase = phaseForDim(daysInMilk(cowId, recordDate));
+  if (first <= 0 || drop / first < (phase === 'early' ? EARLY_TREND_THRESHOLD : TREND_THRESHOLD)) return null;
   if (Math.min(first - middle, middle - last) < drop * TREND_MIN_STEP) return null;
 
   const recent = db
@@ -152,10 +163,14 @@ function evaluateMilkTrend(cowId, recordDate) {
     .get(cowId, addDays(recordDate, -TREND_REPEAT_DAYS), addDays(recordDate, TREND_REPEAT_DAYS));
   if (recent) return null;
 
+  // Beklenen azalma: ileri gebelik veya geç laktasyon. Büyük düşüş yine önemlidir.
   const latePregnancy = pregnancyDays(cowId, recordDate) >= LATE_PREGNANCY_DAYS;
+  const lateLactation = phase === 'late';
+  const expected = (latePregnancy && drop / first < LATE_PREGNANCY_THRESHOLD)
+    || (lateLactation && drop / first < LATE_LACTATION_THRESHOLD);
   return createAlert({
-    priority: latePregnancy && drop / first < LATE_PREGNANCY_THRESHOLD ? 'watch' : 'high',
-    cause: latePregnancy ? 'late_pregnancy' : null,
+    priority: expected ? 'watch' : 'high',
+    cause: latePregnancy ? 'late_pregnancy' : lateLactation ? 'late_lactation' : null,
     cow_id: cowId,
     alert_type: 'milk_trend',
     record_date: recordDate,
@@ -215,6 +230,51 @@ function evaluateActivity(cowId, date) {
       db.prepare('UPDATE alerts SET is_read = 0, ai_report = NULL, ai_status = ? WHERE id = ?')
         .run(report ? 'bekliyor' : 'yok', existing.id);
       if (report) triggerAiReport(existing.id);
+    } else if (report && existing.ai_status === 'bekliyor') {
+      // Hazırlanan rapor eski ayrıntıya göreydi ve kaydedilmeyecek: yeni ayrıntıyla yeniden istenir
+      triggerAiReport(existing.id);
+    }
+  }
+  return getAlert(existing.id);
+}
+
+/**
+ * Su başında geçen süre kontrolü (boyun sensörü tahmini). Gün içinde yeni ölçüm gelirse o günün uyarısı güncellenir;
+ * değer normale döndüyse okunmamış uyarı kaldırılır. Son 7 günde aynı yönde uyarı verildiyse yenisi açılmaz.
+ * @returns {object|null} o güne ait geçerli uyarı veya null
+ */
+function evaluateDrinking(cowId, date) {
+  const deviation = findDrinkingDeviation(cowId, date);
+  const existing = db
+    .prepare("SELECT * FROM alerts WHERE cow_id = ? AND record_date = ? AND alert_type = 'drinking'")
+    .get(cowId, date);
+  if (!deviation) {
+    if (!existing || existing.is_read) return existing || null;
+    db.prepare('DELETE FROM alerts WHERE id = ?').run(existing.id);
+    return null;
+  }
+
+  const direction = Math.sign(deviation.diff_minutes);
+  const sameDirection = (a) => Math.sign(JSON.parse(a.details).diff_minutes) === direction;
+  const details = JSON.stringify(deviation);
+  if (!existing) {
+    const recent = db
+      .prepare(
+        `SELECT details FROM alerts
+         WHERE cow_id = ? AND alert_type = 'drinking' AND record_date > ? AND record_date < ?`
+      )
+      .all(cowId, addDays(date, -DRINKING_REPEAT_DAYS), date);
+    if (recent.some(sameDirection)) return null;
+    return createAlert({ cow_id: cowId, alert_type: 'drinking', record_date: date, details, priority: 'high' });
+  }
+  if (details !== existing.details) {
+    db.prepare('UPDATE alerts SET details = ? WHERE id = ?').run(details, existing.id);
+    if (!sameDirection(existing)) {
+      // Yön değişti (ör. azalma yerine artış): yeni bir belirti olarak yeniden açılır, rapor yenilenir
+      db.prepare("UPDATE alerts SET is_read = 0, ai_report = NULL, ai_status = 'bekliyor' WHERE id = ?").run(existing.id);
+      triggerAiReport(existing.id);
+    } else if (existing.ai_status === 'bekliyor') {
+      triggerAiReport(existing.id);
     }
   }
   return getAlert(existing.id);
@@ -292,7 +352,7 @@ function buildCowContext(cowId, alert) {
   // Uzun vadeli düşüşte 30 günün tamamı, diğerlerinde son 10 kayıt yeterli
   const records = db
     .prepare(
-      `SELECT record_date, milk_liters, lying_hours, feeding_hours
+      `SELECT record_date, milk_liters, lying_hours, feeding_hours, drinking_minutes, drinking_visits
        FROM daily_records WHERE cow_id = ? AND record_date <= ?
        ORDER BY record_date DESC LIMIT ?`
     )
@@ -318,6 +378,14 @@ function buildCowContext(cowId, alert) {
     cow,
     records,
     activity: { date: measuredDate, deviations: measuredDate ? findDeviations(cowId, measuredDate) : [] },
+    drinking: drinkingContext(cowId, alert),
+    lactation: getLactation(cow),
+    pedigree: {
+      mother_ear_tag: codeOf(cow, 'mother'),
+      father_sire_code: codeOf(cow, 'father'),
+      breed_purity: cow.breed_purity,
+      mother: motherMilk(cow),
+    },
     health,
     feed: feedForCow(cow),
     withdrawal: cow.gender === 'male' ? null : getMilkWithdrawal(cowId),
@@ -328,7 +396,21 @@ function buildCowContext(cowId, alert) {
   };
 }
 
+// Su içme uyarısında o günün, diğer uyarılarda son 3 gündeki en yeni su ölçümünün sapması
+function drinkingContext(cowId, alert) {
+  if (alert.alert_type === 'drinking') return { date: alert.record_date, deviation: JSON.parse(alert.details) };
+  const row = db
+    .prepare(
+      `SELECT record_date FROM daily_records
+       WHERE cow_id = ? AND record_date <= ? AND record_date > ? AND drinking_minutes IS NOT NULL
+       ORDER BY record_date DESC LIMIT 1`
+    )
+    .get(cowId, alert.record_date, addDays(alert.record_date, -3));
+  return row ? { date: row.record_date, deviation: findDrinkingDeviation(cowId, row.record_date) } : { date: null, deviation: null };
+}
+
 module.exports = {
+  evaluateDrinking,
   resumePendingReports,
   retryReport,
   evaluateMilkDrop,

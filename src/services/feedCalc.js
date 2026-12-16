@@ -138,4 +138,4 @@ function feedForCow(cow, rations = getRations()) {
 
 const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
 
-module.exports = { feedForCow, getRation, getRations, RATION_LABELS, CUSTOM_ONLY, DM_MIN_PERCENT, DM_MAX_PERCENT };
+module.exports = { feedForCow, computePlan, getRation, getRations, RATION_LABELS, CUSTOM_ONLY, DM_MIN_PERCENT, DM_MAX_PERCENT };

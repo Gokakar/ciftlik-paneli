@@ -32,7 +32,8 @@ async function powerCut(sim) {
     const row = sim.activityFor(a);
     try {
       const res = await sim.call('POST', '/sensors/activity', {
-        earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding, record_date: date,
+        earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding,
+        drinking_minutes: row.drinking, drinking_visits: row.visits, record_date: date,
       });
       if (res.s === 200 || res.s === 201) {
         acknowledged.push([a, row]);
@@ -48,7 +49,8 @@ async function powerCut(sim) {
   for (const [a, row] of acknowledged) {
     const { records } = (await sim.call('GET', '/cows/' + a.id)).b;
     const rec = records.find((r) => r.record_date === date);
-    sim.check('Veri kaybı yok', !!rec && rec.lying_hours === row.lying && rec.feeding_hours === row.feeding,
+    sim.check('Veri kaybı yok', !!rec && rec.lying_hours === row.lying && rec.feeding_hours === row.feeding
+      && rec.drinking_minutes === row.drinking && rec.drinking_visits === row.visits,
       `Elektrik kesintisi: ${a.name} için onaylanan sensör verisi kayboldu`);
   }
   // Onayı ulaşmayanlar dahil hepsi yeniden gönderilir (gerçek cihaz gibi)
@@ -262,6 +264,10 @@ const SCENARIOS = [
     },
   },
   {
+    day: 33, icon: '🚱', title: 'Suluk arızası: sürü bir gün su başında yarı yarıya az kalıyor',
+    async run(sim) { sim.waterProblem = { factor: 0.45, until: sim.day }; },
+  },
+  {
     day: 54, icon: '🍄', title: 'Bozuk yem: sürü 3 gün %30 az yiyor',
     async run(sim) { sim.feedProblem = { intake: 0.7, until: sim.day + 2 }; },
   },
@@ -341,7 +347,10 @@ const SCENARIOS = [
       }
       // Aynı veriler tek istekle: bozuk satırlar diğerlerini engellememeli
       const batch = sim.animals.map((a) => [a, sim.activityFor(a)]);
-      const records = batch.map(([a, row]) => ({ earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding, record_date: sim.date }));
+      const records = batch.map(([a, row]) => ({
+        earTag: a.tag, lying_hours: row.lying, feeding_hours: row.feeding,
+        drinking_minutes: row.drinking, drinking_visits: row.visits, record_date: sim.date,
+      }));
       const result = await sim.must('POST', '/sensors/activity/batch', {
         records: [{ earTag: 'YANLIS-KUPE', lying_hours: 10 }, null, ...records, { earTag: batch[0][0].tag, lying_hours: 30 }],
       });

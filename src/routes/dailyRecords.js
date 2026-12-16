@@ -1,7 +1,8 @@
 // Günlük veri girişi ve uyarı listeleme uçları.
 const express = require('express');
 const db = require('../db');
-const { evaluateMilkDrop, evaluateMilkTrend, retryReport } = require('../services/milkAnalysis');
+const { evaluateMilkDrop, evaluateMilkTrend, evaluateDrinking, retryReport } = require('../services/milkAnalysis');
+const { parseDrinkingMinutes, parseDrinkingVisits } = require('../services/drinkingAnalysis');
 const { isCalf, currentStatus, requireInHerd } = require('../services/animalStatus');
 const openAlerts = require('../services/openAlerts');
 const { requirePastDate } = require('../utils/dates');
@@ -22,8 +23,12 @@ function parseMilk(value) {
 }
 
 // Günlük kayıt ekle/güncelle. Kayıt sonrası ani ve 30 günlük verim düşüşü kontrol edilir.
+// drinking_minutes / drinking_visits isteğe bağlıdır (sensör tahmini; elle deneme için). Boş bırakılırsa var olan değer korunur.
 router.post('/', handle((req, res) => {
   const { cow_id, record_date, milk_liters } = req.body;
+  const drinking = parseDrinkingMinutes(req.body.drinking_minutes);
+  const visits = parseDrinkingVisits(req.body.drinking_visits);
+  const hasDrinking = drinking !== null || visits !== null;
   if (!cow_id || !record_date) {
     return res.status(400).json({ error: 'cow_id ve record_date zorunludur' });
   }
@@ -40,27 +45,36 @@ router.post('/', handle((req, res) => {
     fail(400, 'Bu inek kuruda, süt kaydı girilemez. Yeniden sağılıyorsa önce Düzenle bölümünden durumunu Sağmal yapın');
   }
 
-  // Aynı gün varsa güncelle (UPSERT), yoksa ekle
+  const find = db.prepare('SELECT * FROM daily_records WHERE cow_id = ? AND record_date = ?');
+  if (hasDrinking) {
+    const existing = find.get(cow_id, record_date);
+    const total = (existing?.lying_hours ?? 0) + (existing?.feeding_hours ?? 0) + (drinking ?? existing?.drinking_minutes ?? 0) / 60;
+    if (total > 24 + 1e-9) fail(400, 'Yatma, yemlik ve su başında geçen sürenin toplamı 24 saati aşamaz');
+  }
+
+  // Aynı gün varsa güncelle (UPSERT), yoksa ekle. Süt boş ve yalnızca su verisi girildiyse o günün sütü silinmez.
   db.prepare(
-    `INSERT INTO daily_records (cow_id, record_date, milk_liters)
-     VALUES (@cow_id, @record_date, @milk_liters)
+    `INSERT INTO daily_records (cow_id, record_date, milk_liters, drinking_minutes, drinking_visits)
+     VALUES (@cow_id, @record_date, @milk_liters, @drinking, @visits)
      ON CONFLICT(cow_id, record_date) DO UPDATE SET
-       milk_liters = excluded.milk_liters`
+       milk_liters = CASE WHEN @keepMilk THEN milk_liters ELSE excluded.milk_liters END,
+       drinking_minutes = COALESCE(excluded.drinking_minutes, drinking_minutes),
+       drinking_visits = COALESCE(excluded.drinking_visits, drinking_visits)`
   ).run({
     cow_id,
     record_date,
     milk_liters: milk,
+    drinking,
+    visits,
+    keepMilk: milk === null && hasDrinking ? 1 : 0,
   });
 
-  // Akıllı uyarılar: ani düşüş (alert) ve 30 günlük düşüş (trend_alert)
+  // Akıllı uyarılar: ani düşüş (alert), 30 günlük düşüş (trend_alert) ve su içme süresi (drinking_alert)
   const alert = evaluateMilkDrop(cow_id, record_date);
   const trendAlert = evaluateMilkTrend(cow_id, record_date);
+  const drinkingAlert = hasDrinking ? evaluateDrinking(cow.id, record_date) : null;
 
-  const record = db
-    .prepare('SELECT * FROM daily_records WHERE cow_id = ? AND record_date = ?')
-    .get(cow_id, record_date);
-
-  res.status(201).json({ record, alert, trend_alert: trendAlert });
+  res.status(201).json({ record: find.get(cow_id, record_date), alert, trend_alert: trendAlert, drinking_alert: drinkingAlert });
 }));
 
 // Okunmamış uyarılar: sürü geneli gruplar + uyarısı olan hayvanlar (içerik hariç)

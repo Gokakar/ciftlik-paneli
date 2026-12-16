@@ -84,6 +84,17 @@
               </div>
             </div>
           </div>
+
+          <!-- Raporlar ve Bildirim Merkezi (reports.js doldurur) -->
+          <div id="reportCenter" class="card mt-4">
+            <div class="card-head">
+              <h2 class="section-title" data-icon="chart">Raporlar ve Bildirim Merkezi</h2>
+              <button id="generateReport" onclick="generateReport()" class="btn btn-primary">Şimdi Rapor Üret</button>
+            </div>
+            <div id="reportTabs" class="segmented mb-3" role="group" aria-label="Rapor türü"></div>
+            <div id="reportPicker" class="report-toolbar"></div>
+            <div id="reportBody" aria-live="polite"><p class="empty">Yükleniyor…</p></div>
+          </div>
         </section>
 
         <section id="view-animals" hidden>
@@ -127,6 +138,8 @@
     </div>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
+  <!-- Yalnızca yazdırırken görünür (PDF / Yazdır) -->
+  <div id="printArea"></div>
 
   <!-- Giriş ekranı: PANEL_PASSWORD tanımlıysa oturum açılana kadar gösterilir -->
   <div id="loginScreen" class="login-screen" hidden>
@@ -147,6 +160,7 @@
   <script src="family.js"></script>
   <script src="alerts.js"></script>
   <script src="notifications.js"></script>
+  <script src="reports.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
